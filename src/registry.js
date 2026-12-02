@@ -3,6 +3,12 @@
 
 import { AgentError, Device, oDriverSettings } from './device.js';
 import { vReadJson, fWriteJson } from './store.js';
+import { sStablePort } from './serial-id.js';
+
+// COM-порт — путем по устройству (serial-id.js), когда ККТ добавляют или
+// настраивают. Сохранённые раньше /dev/ttyACM* не трогаем: какое устройство
+// за ними сейчас, после перезагрузки уже не скажешь.
+const oStableConn = (oConn) => (oConn?.port === 'com' && oConn.com ? { ...oConn, com: sStablePort(oConn.com) } : oConn);
 
 const S_FILE = 'devices.json';
 // Идентификатор ККТ — по спецификации Web Requests (Device.id).
@@ -47,7 +53,7 @@ export class Registry {
       throw new AgentError(400, 'Идентификатор ККТ — от 1 до 16 символов: латинские буквы, цифры, «_» и «-»');
     }
     if (this.mDevices.has(sId)) throw new AgentError(409, `Устройство с ID [${sId}] уже есть`);
-    const oDevice = new Device({ ...oDesc, id: sId, isActive: false });
+    const oDevice = new Device({ ...oDesc, connectionSettings: oStableConn(oDesc.connectionSettings), id: sId, isActive: false });
     oDevice.fLog = this.fLog ?? null; // журнал агента — и у добавленной после запуска
     // Первая ККТ становится ККТ по умолчанию: иначе касса без ?deviceID
     // получала бы «устройство по умолчанию не задано» на единственной ККТ.
@@ -64,7 +70,7 @@ export class Registry {
     if (oDesc.name !== undefined) oDevice.name = String(oDesc.name);
     if (oDesc.otherSettings) oDevice.otherSettings = { ...oDevice.otherSettings, ...oDesc.otherSettings };
     if (oDesc.connectionSettings) {
-      const oNew = { ...oDevice.connectionSettings, ...oDesc.connectionSettings };
+      const oNew = oStableConn({ ...oDevice.connectionSettings, ...oDesc.connectionSettings });
       oDriverSettings(oNew); // неизвестный канал связи — 400 до отключения ККТ
       // Настройки подключения вступают в силу только переподключением, и
       // только если они поменялись: иначе сохранение имени рвало бы печать.

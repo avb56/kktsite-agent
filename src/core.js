@@ -28,6 +28,7 @@ import dns from 'node:dns';
 import { createRequire } from 'node:module';
 import { vReadJson, fWriteJson } from './store.js';
 import { aListSerialPorts, oSerialPort, sPortBusy } from './serial.js';
+import { sStablePort, bSamePort } from './serial-id.js';
 
 import { pOpenDriver, oDriverSocket, pDrvCall } from './shtrih-drv.js';
 import { bDebugOn } from './debug.js';
@@ -200,7 +201,8 @@ export async function pPortList() {
   const aPorts = await aListSerialPorts().catch(() => []);
   return aPorts.map((o) => {
     const oKnown = O_KNOWN_PORTS[`${String(o.vendorId || '').toLowerCase()}:${String(o.productId || '').toLowerCase()}`];
-    const sKey = process.platform === 'win32' && /^COM\d+$/i.test(o.path) ? o.path.slice(3) : o.path;
+    // Linux — путь по устройству (serial-id.js): номер ttyACM после перезагрузки бывает другим.
+    const sKey = process.platform === 'win32' && /^COM\d+$/i.test(o.path) ? o.path.slice(3) : sStablePort(o.path);
     const sMaker = [o.manufacturer, o.serialNumber].filter(Boolean).join(', ');
     // Порт только из реестра (виртуальный: ComProxy и т. п.) — с именем устройства.
     const sWhat = oKnown?.description || sMaker || (o.device ? `COM-порт (${o.device})` : 'COM-порт');
@@ -569,7 +571,7 @@ export async function pFindKkt(aHeld = []) {
   for (const oPort of await pPortList()) {
     if (!oPort.model) continue;
     const oItem = { model: oPort.model, channel: oPort.model === 'atol' ? 'usb' : 'vcom', com: oPort.key, description: oPort.description };
-    const oHeld = aHeld.find((o) => o.com && sPortPath(o.com) === oPort.path);
+    const oHeld = aHeld.find((o) => o.com && bSamePort(sPortPath(o.com), oPort.path));
     if (oHeld) {
       Object.assign(oItem, { heldBy: oHeld.id, name: oHeld.name, channel: oHeld.channel || oItem.channel });
       if (oPort.model === 'shtrih') oItem.mode = await oHeld.pMode?.().catch(() => undefined);
