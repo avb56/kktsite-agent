@@ -330,7 +330,7 @@ test('ККТ для кассы: setDefaultDevice и devices/default, как у W
 test('описание ККТ — поля Web Requests', async () => {
   const { oBody } = await pCall('GET', '/devices/1');
   assert.deepEqual(Object.keys(oBody).sort(),
-    ['connectionSettings', 'hasLicense', 'id', 'isActive', 'isConnecting', 'isDefault', 'isLock', 'lastError', 'name', 'otherSettings']);
+    ['connectionSettings', 'hasLicense', 'id', 'isActive', 'isConnecting', 'isDefault', 'isLock', 'isWanted', 'lastError', 'name', 'otherSettings']);
   assert.equal(oBody.otherSettings.useGlobalScriptsSettings, true);
   const { oBody: oStruct } = await pCall('GET', '/utils/deviceParametersStruct');
   assert.equal(oStruct.id, '');
@@ -653,6 +653,40 @@ test('ККТ выключена при запуске агента — подк�
   assert.equal(oDevice.oDescribe().isActive, true);
   await oDevice.pDeactivate();
   assert.equal(oDevice.nReconnectTimer, 0, 'отключили руками — повторов нет');
+});
+
+test('«Подключить» выключенную ККТ — сервер ищет её в фоне; «Отключить» — перестаёт', async (t) => {
+  oKkt.bPowered = false;
+  oQueueOptions.nReconnectMs = 20;
+  const { oBody } = await pCall('POST', '/devices', { name: 'Searched', connectionSettings: { port: 'usb', usbDevice: 'switchable' } });
+  t.after(async () => {
+    oQueueOptions.nReconnectMs = 5000;
+    oKkt.bPowered = true;
+    await pCall('DELETE', `/devices/${oBody.id}`);
+  });
+
+  const oAct = await pCall('POST', `/activateDevice?deviceID=${oBody.id}`);
+  assert.equal(oAct.nStatus, 409);
+  assert.match(oAct.oBody.error.description, /будет пробовать снова/);
+  const oWaiting = (await pCall('GET', `/devices/${oBody.id}`)).oBody;
+  assert.equal(oWaiting.isActive, false);
+  assert.equal(oWaiting.isWanted, true, 'не подключилась, но её ищут');
+
+  // Отключили, пока ищется: повторов нет, задание кассы её не подключает.
+  assert.equal((await pCall('POST', `/deactivateDevice?deviceID=${oBody.id}`)).nStatus, 200);
+  oKkt.bPowered = true;
+  await new Promise((f) => setTimeout(f, 100));
+  const oOff = (await pCall('GET', `/devices/${oBody.id}`)).oBody;
+  assert.equal(oOff.isActive, false, 'включили ККТ, но её не ищут — не подключилась');
+  assert.equal(oOff.isWanted, false);
+  const oTask = await pCall('POST', `/requests?deviceID=${oBody.id}`, { uuid: 'srch-off', request: [{ type: 'getDeviceStatus' }] });
+  assert.equal(oTask.nStatus, 409, 'отключённая ККТ по заданию кассы не подключается');
+  assert.equal((await pCall('GET', `/devices/${oBody.id}`)).oBody.isActive, false);
+
+  // «Подключить» снова — подключается.
+  assert.equal((await pCall('POST', `/activateDevice?deviceID=${oBody.id}`)).nStatus, 200);
+  assert.equal((await pCall('GET', `/devices/${oBody.id}`)).oBody.isActive, true);
+  assert.equal((await pCall('POST', `/deactivateDevice?deviceID=${oBody.id}`)).nStatus, 200);
 });
 
 test('задание кассы подключает включённую ККТ сразу, не дожидаясь таймера', async (t) => {

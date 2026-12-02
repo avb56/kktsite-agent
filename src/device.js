@@ -181,6 +181,9 @@ export class Device {
       lastError: this.sLastError,
       // Идёт подключение (драйвер открывает ККТ) — страница агента рисует полосу.
       isConnecting: Boolean(this.bOpening) && !this.oHandle,
+      // ККТ хотят подключённой: не подключена — сервер ищет её в фоне, пока
+      // её не отключат (страница: «Жду ККТ…» и «Отключить»).
+      isWanted: this.bWantActive,
     };
   }
 
@@ -221,10 +224,17 @@ export class Device {
     return oHandle;
   }
 
-  /** Подключить ККТ: открыть драйвер с её настройками и запустить очередь. */
+  /**
+   * Подключить ККТ: открыть драйвер с её настройками и запустить очередь.
+   * Просьба подключить — это и просьба искать ККТ: не открылась сейчас
+   * (выключена, порт другой) — сервер пробует снова каждые nReconnectMs, пока
+   * не выйдет или ККТ не отключат (pDeactivate). Отключённую не ищет вовсе —
+   * ни по таймеру, ни по заданию кассы.
+   */
   pActivate() {
+    this.bWantActive = true;
     return this.pSerial(async () => {
-      if (this.oHandle) return;
+      if (this.oHandle || !this.bWantActive) return;
       let oHandle;
       this.bOpening = true;
       try {
@@ -233,11 +243,15 @@ export class Device {
         this.bOpening = false;
         this.sLastError = oTaskError(oError).description;
         this.fScheduleReconnect();
-        throw new AgentError(409, `ККТ [${this.id}] не подключилась: ${this.sLastError}`);
+        throw new AgentError(409, `ККТ [${this.id}] не подключилась: ${this.sLastError}. Сервер будет пробовать снова, пока её не отключат`);
       }
       this.bOpening = false;
+      // Пока открывалась, ККТ отключили — не держим.
+      if (!this.bWantActive) {
+        try { oHandle.fClose(); } catch { /* уже закрыт */ }
+        return;
+      }
       this.oHandle = oHandle;
-      this.bWantActive = true;
       this.sLastError = null;
     }).then(() => {
       if (this.oBlock) this.fScheduleRecover();

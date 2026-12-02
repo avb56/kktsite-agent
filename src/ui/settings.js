@@ -394,8 +394,12 @@ function fRenderDevices() {
 
     const bConnecting = (sConnecting.has(oDevice.id) || oDevice.isConnecting) && !oDevice.isActive;
     const bChecking = sChecking.has(oDevice.id) && oDevice.isActive;
+    // Не подключена, но её хотят подключённой — сервер ищет ККТ в фоне.
+    // Остановить — «Отключить» (старый агент поля isWanted не знает).
+    const bWaiting = !oDevice.isActive && !bConnecting && Boolean(oDevice.isWanted);
     q('.connect-progress').hidden = !bConnecting && !bChecking;
-    let sState = oDevice.isActive ? 'Подключена' : bConnecting ? 'Подключаю…' : 'Не подключена';
+    let sState = oDevice.isActive ? 'Подключена' : bConnecting ? 'Подключаю…'
+      : bWaiting ? 'Не подключена — жду ККТ: пробую подключиться каждые 5 секунд' : 'Отключена — сервер её не ищет';
     if (oDevice.isActive && oDevice.oQueue) {
       sState += oDevice.oQueue.number ? `, заданий в очереди: ${oDevice.oQueue.number}` : ', очередь пуста';
     }
@@ -447,8 +451,12 @@ function fRenderDevices() {
     }
 
     const oToggle = q('[data-act="toggle"]');
-    oToggle.textContent = oDevice.isActive ? 'Отключить' : 'Подключить';
-    if (!oDevice.isActive) oToggle.classList.add('primary');
+    // Подключена, подключается или ищется — остановить можно всегда.
+    const bOn = oDevice.isActive || Boolean(oDevice.isWanted);
+    oToggle.textContent = bOn ? 'Отключить' : 'Подключить';
+    oToggle.title = bOn ? 'Закрыть связь с ККТ; сервер перестанет её искать, пока не нажмут «Подключить»'
+      : 'Подключить ККТ; если её нет на месте, сервер будет искать её в фоне, пока её не отключат';
+    if (!bOn) oToggle.classList.add('primary');
     q('[data-act="check"]').hidden = !oDevice.isActive;
     q('[data-act="default"]').hidden = oDevice.isDefault;
     for (const oButton of oItem.querySelectorAll('button')) {
@@ -466,14 +474,16 @@ async function pDeviceAction(sAct, oDevice, oButton) {
 
   const sId = encodeURIComponent(oDevice.id);
   sBusy.add(oDevice.id);
-  if (sAct === 'toggle' && !oDevice.isActive) sConnecting.add(oDevice.id);
+  // Подключена или ищется в фоне — «Отключить», иначе «Подключить».
+  const bOn = oDevice.isActive || Boolean(oDevice.isWanted);
+  if (sAct === 'toggle' && !bOn) sConnecting.add(oDevice.id);
   if (sAct === 'check') { sChecking.add(oDevice.id); mChecks.delete(oDevice.id); }
   fRenderDevices();
   try {
     if (sAct === 'toggle') {
-      await pApi('POST', `${oDevice.isActive ? 'deactivateDevice' : 'activateDevice'}?deviceID=${sId}`);
-      if (oDevice.isActive) mChecks.delete(oDevice.id);
-      oNotify.success(`${oDevice.name}: ${oDevice.isActive ? 'отключена' : 'подключена'}`);
+      await pApi('POST', `${bOn ? 'deactivateDevice' : 'activateDevice'}?deviceID=${sId}`);
+      if (bOn) mChecks.delete(oDevice.id);
+      oNotify.success(`${oDevice.name}: ${bOn ? 'отключена, сервер её не ищет' : 'подключена'}`);
     } else if (sAct === 'default') {
       await pApi('POST', 'setDefaultDevice', { id: oDevice.id });
       oNotify.success(`«${oDevice.name}» — ККТ по умолчанию: на ней печатают кассы с адресом без deviceID`);

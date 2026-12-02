@@ -118,6 +118,22 @@ export function oPolicyAccess() {
   };
 }
 
+// Одна и та же ошибка подряд — например, порт ККТ, которую сервер ищет в
+// фоне, раз в 5 секунд: в журнал и на сервер kktsite — первая и дальше раз в
+// N_REPEAT_MS с числом пропущенных, а не каждая.
+const N_REPEAT_MS = 10 * 60e3;
+const oRepeat = { s: '', nAt: 0, nSkipped: 0 };
+function fLogOnce(s, sLvl) {
+  const nNow = Date.now();
+  if (s === oRepeat.s && nNow - oRepeat.nAt < N_REPEAT_MS) {
+    oRepeat.nSkipped++;
+    return;
+  }
+  const sMore = s === oRepeat.s && oRepeat.nSkipped ? ` (повторялось ещё ${oRepeat.nSkipped} раз)` : '';
+  Object.assign(oRepeat, { s, nAt: nNow, nSkipped: 0 });
+  fLog(s + sMore, sLvl);
+}
+
 function fApplyConfig() {
   if (!oLib) return;
   const { license, policyUrl } = oPolicyAccess();
@@ -127,8 +143,8 @@ function fApplyConfig() {
       // Отладочный журнал (debug.js) — всё; только текст: второй аргумент —
       // задания с позициями и кодами маркировки.
       info: (s) => { if (bDebugOn() || /^Штрих (PPP|RNDIS)/.test(s)) fLog(s); },
-      warn: (s) => fLog(s, 'warn'),
-      error: (s) => fLog(s, 'error'),
+      warn: (s) => fLogOnce(s, 'warn'),
+      error: (s) => fLogOnce(s, 'error'),
     },
     pSendToOfd,
     pPingServer,

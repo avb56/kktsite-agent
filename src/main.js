@@ -155,15 +155,11 @@ async function pServe() {
     oServer.listen(nPort, sHost, fResolve);
   });
   fLog(`Слушаю http://${sHost}:${nPort}/api/v2/, настройки ККТ — http://${sHost === '0.0.0.0' ? '127.0.0.1' : sHost}:${nPort}/`);
-  await oHttps.pRestore();
-  if (!bStopped) await oRegistry.pRestore(fLog);
-  if (oLayout && !bStopped) {
-    fLog(`Установка ${oLayout.sRoot}, ${oLayout.sPlatform}; обновления — ${oLayout.sUpdateUrl}${oUpdater.bAuto ? '' : ' (автообновление выключено)'}`);
-    oUpdater.fStart();
-  }
 
   // Остановка: закрыть драйвер, но НЕ запоминать ККТ отключёнными — после
   // перезапуска (обновления, перезагрузки ПК) они должны подключиться сами.
+  // Объявлена до подключения ККТ: оно ждёт каждую ККТ, зависший порт — до
+  // трёх минут, и перезапуск со страницы в это время падал на fStop (02.12.2026).
   const fStop = (sSignal) => {
     fLog(`${sSignal}: остановка`);
     for (const oDevice of oRegistry.mDevices.values()) {
@@ -175,6 +171,13 @@ async function pServe() {
   };
   process.on('SIGINT', fStop);
   process.on('SIGTERM', fStop);
+
+  await oHttps.pRestore();
+  if (!bStopped) await oRegistry.pRestore(fLog);
+  if (oLayout && !bStopped) {
+    fLog(`Установка ${oLayout.sRoot}, ${oLayout.sPlatform}; обновления — ${oLayout.sUpdateUrl}${oUpdater.bAuto ? '' : ' (автообновление выключено)'}`);
+    oUpdater.fStart();
+  }
 }
 
 // Запуск — в функции, а не await на верхнем уровне модуля: его нет в Node 12
