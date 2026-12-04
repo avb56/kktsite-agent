@@ -3,6 +3,8 @@
 // activate/deactivateDevice, utils/mapping, settings), поэтому всё, что
 // делается здесь, можно сделать и curl-ом.
 
+import { aWizardSteps, bAtolDevice, bPinstBusy, sEsmShiftState } from './wizard.js';
+
 const S_API = '/api/v2/';
 const N_REFRESH_MS = 3000;
 
@@ -926,9 +928,10 @@ async function pRunKktChange(sMethod, oBody, sDone, sDoing, nExpect) {
   await pFindKkt();
 }
 
-async function fOpenDeviceDialog(oDevice) {
+async function fOpenDeviceDialog(oDevice, sOnlyVendor = '') {
   oEditing = oDevice;
-  bChannelTouched = Boolean(oDevice);
+  // Из мастера ТС ПИоТ — только АТОЛ: найденный Штрих выбор не перебивает.
+  bChannelTouched = Boolean(oDevice || sOnlyVendor);
   sDeactivatedId = '';
   const oForm = $('device-form');
   let oBase = oDevice;
@@ -937,6 +940,7 @@ async function fOpenDeviceDialog(oDevice) {
     // Web Requests предлагает COM1 и 1200 бод; ККТ Атола по умолчанию — 115200.
     oBase.connectionSettings.baudRate = 115200;
     oBase.connectionSettings.com = '';
+    if (sOnlyVendor === 'atol' && typeof oBase.connectionSettings.model !== 'number') oBase.connectionSettings.model = 500;
   }
   const oConn = oBase.connectionSettings;
   const sVendor = sVendorOf(oConn.model);
@@ -1354,15 +1358,15 @@ function fEsmFillDevices() {
   const sWas = $('esm-device').value;
   const aOptions = aDevices.map((o) => new Option(`${o.name} (#${o.id})${o.isActive ? '' : ' — не подключена'}`, o.id));
   $('esm-device').replaceChildren(...aOptions);
-  const oDefault = aDevices.find((o) => o.isDefault) ?? aDevices[0];
+  // ЕСМ — пока только с ККТ АТОЛ: по умолчанию — АТОЛ.
+  const aAtol = aDevices.filter(bAtolDevice);
+  const oDefault = aAtol.find((o) => o.isDefault) ?? aAtol[0] ?? aDevices.find((o) => o.isDefault) ?? aDevices[0];
   $('esm-device').value = aDevices.some((o) => o.id === sWas) ? sWas : oDefault?.id ?? '';
+  $('esm-device-row').hidden = aDevices.length < 2;
+  if ($('esm-device').value !== sWas && oEsm) pLoadEsm();
+  else fRenderWizard();
 }
 
-// Смена: у самой ККТ (shift, точнее), иначе — по тексту ЕСМ.
-function sEsmShiftState(oState) {
-  if (oState.shift?.state) return oState.shift.state;
-  return oState.kkt?.shiftOpened ? 'opened' : 'closed';
-}
 function sEsmShift(oState) {
   const sState = sEsmShiftState(oState);
   const sNo = oState.shift?.number ? ` № ${oState.shift.number}` : '';
@@ -1373,7 +1377,10 @@ function sEsmShift(oState) {
 
 const sEsmMark = (oCheck) => (!oCheck ? '—' : oCheck.ok ? `в порядке${oCheck.text ? ` (${oCheck.text})` : ''}` : oCheck.text || 'ошибка');
 
+let oEsm = null; // последнее состояние agentEsm — для мастера
+
 function fRenderEsm(oState) {
+  oEsm = oState;
   const aRows = [];
   let sState;
   let bError = false;
@@ -1383,7 +1390,7 @@ function fRenderEsm(oState) {
   } else if (!oState.kkt) {
     sState = oState.deviceSerial
       ? `ЕСМ ${oState.version} не видит эту ККТ (видит: ${oState.kkts.join(', ') || 'ни одной'}). Проверьте, что драйвер ККТ установлен из дистрибутива ЕСМ и его служба запущена.`
-      : 'ККТ не подключена к серверу кассы: подключите её на вкладке «ККТ».';
+      : `ЕСМ ${oState.version} установлен, ККТ не подключена — шаг «ККТ АТОЛ».`;
     bError = true;
   } else {
     const oKkt = oState.kkt;
@@ -1431,17 +1438,15 @@ function fRenderEsm(oState) {
   sEsmPiotUrl = oState.instance && oState.piotUrl !== oState.piotTarget ? oState.piotUrl : '';
   $('esm-piot-row').hidden = !sEsmPiotUrl;
   $('esm-lm-hint').hidden = !oState.instance;
-  if (oState.lm && document.activeElement !== $('esm-lm-login')) $('esm-lm-login').value = oState.lm.login || '';
+  if (oState.lm && document.activeElement !== $('esm-lm-login')) $('esm-lm-login').value = oState.lm.login || 'admin';
+  fRenderWizard();
 }
 
 async function pLoadEsm(oButton) {
-  if (!fEsmDeviceId()) {
-    fRenderEsm({ available: false, error: 'На сервере кассы нет ККТ: добавьте её на вкладке «ККТ».' });
-    return;
-  }
   if (oButton) fButtonBusy(oButton, true);
   try {
-    fRenderEsm(await pApi('GET', `agentEsm?deviceID=${encodeURIComponent(fEsmDeviceId())}`));
+    // Без ККТ — состояние самого ЕСМ: установлен ли (мастер, шаг «Установка»).
+    fRenderEsm(await pApi('GET', `agentEsm${fEsmDeviceId() ? `?deviceID=${encodeURIComponent(fEsmDeviceId())}` : ''}`));
   } catch (oError) {
     fRenderEsm({ available: false, error: oError.message });
   } finally {
@@ -1466,8 +1471,7 @@ async function pEsmAction(oButton, oBody, sDone) {
 let oPinst = null; // последнее состояние agentPiotInstall
 let nPinstTimer = 0;
 let bPinstWasRunning = false;
-const O_PINST_MARK = { install: '+', skip: '✓', running: '…', done: '✓', failed: '✗' };
-const bPinstBusy = (o) => Boolean(o?.installing || ['pending', 'running'].includes(o?.job?.state));
+const O_PINST_MARK = { install: '+', skip: '✓', done: '✓', failed: '✗' };
 const sPinstTime = (s) => (s ? new Date(s).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }) : '');
 
 function fRenderPinst(o) {
@@ -1505,7 +1509,7 @@ function fRenderPinst(o) {
     sState = `Установка ${sPinstTime(oJob.finishedAt)} не завершена: ${oJob.error}`;
     bError = true;
   } else if (bJobPlan && oJob.state === 'done') {
-    sState = `ТС ПИоТ установлен ${sPinstTime(oJob.finishedAt)}${oJob.warnings?.length ? `. Замечания: ${oJob.warnings.join('; ')}` : ''}. Дальше — блок «ЕСМ АО «ЕСП» — настройка».`;
+    sState = `ТС ПИоТ установлен ${sPinstTime(oJob.finishedAt)}${oJob.warnings?.length ? `. Замечания: ${oJob.warnings.join('; ')}` : ''}.`;
   } else if (!o.pack) {
     sState = 'Архив ЕСМ (esmpack_….zip) не найден в «Загрузках». Скачайте его в кабинете АО «ЕСП» и нажмите «Обновить» — или загрузите кнопкой «Загрузить архив…».';
     bError = true;
@@ -1513,7 +1517,7 @@ function fRenderPinst(o) {
     sState = o.pack.error;
     bError = true;
   } else if (!bLeft) {
-    sState = `Всё из архива ${o.pack.name} уже установлено. Дальше — блок «ЕСМ АО «ЕСП» — настройка».`;
+    sState = `Всё из архива ${o.pack.name} уже установлено.`;
   } else {
     sState = `Архив ${o.pack.name}, ЕСМ ${o.pack.version}. Будет установлено:`;
   }
@@ -1532,7 +1536,8 @@ function fRenderPinst(o) {
     oLi.className = sStatus;
     const oMark = document.createElement('span');
     oMark.className = 'mark';
-    oMark.textContent = O_PINST_MARK[sStatus] || '';
+    if (sStatus === 'running') oMark.append(Object.assign(document.createElement('span'), { className: 'spin' }));
+    else oMark.textContent = O_PINST_MARK[sStatus] || '';
     const oNote = document.createElement('span');
     oNote.className = 'note';
     oNote.textContent = [oStep.note, oStep.error].filter(Boolean).map((s) => ` — ${s}`).join('');
@@ -1547,6 +1552,7 @@ function fRenderPinst(o) {
   $('pinst-log').textContent = o.log || '';
   if (bBusy || oJob?.state === 'failed') $('pinst-log-box').open = true;
   if (bBusy) $('pinst-log').scrollTop = $('pinst-log').scrollHeight;
+  fRenderWizard();
 }
 
 /** Перечитать состояние установки; пока она идёт — каждые 3 с, по окончании — страница заново. */
@@ -1565,8 +1571,11 @@ async function pLoadPinst(oButton) {
     bPinstWasRunning = bPinstBusy(o);
     fRenderPinst(o);
   } catch (oError) {
-    // Пока сервер перезапускается — молча ждём.
-    if (!bPinstWasRunning) {
+    // Пока сервер перезапускается — ждём, показывая это.
+    if (bPinstWasRunning) {
+      $('pinst-state').replaceChildren(Object.assign(document.createElement('span'), { className: 'spin' }), ' Сервер кассы перезапускается…');
+      $('pinst-state').className = 'state';
+    } else {
       $('pinst-state').textContent = oError.message;
       $('pinst-state').className = 'state error';
     }
@@ -1633,6 +1642,167 @@ async function pPinstFile(oInput) {
     oNotify.error(oError.message);
   } finally {
     fButtonBusy(oButton, false);
+  }
+}
+
+// ——— мастер ТС ПИоТ ЕСМ (расчёт шагов — wizard.js) ———
+
+const sWizOpen = new Set(); // пройденные шаги, раскрытые щелчком
+const sWizClosed = new Set(); // текущий или с ошибкой, свёрнутый щелчком
+let sWizCurrent = '';
+const oWizFind = { busy: false, done: false, found: [], error: '' }; // поиск ККТ АТОЛ
+const O_WIZ_MARK = { done: '✓', failed: '✗' };
+const oSpin = () => Object.assign(document.createElement('span'), { className: 'spin' });
+
+function fRenderWizard() {
+  const aSteps = aWizardSteps({ oPinst, oEsm, aDevices, sDeviceId: fEsmDeviceId(), oFind: oWizFind });
+  // Перешли к другому шагу — свёрнутое руками снова раскрывается само.
+  const sCurrent = aSteps.find((o) => o.state !== 'done')?.id || '';
+  if (sCurrent !== sWizCurrent) {
+    sWizCurrent = sCurrent;
+    sWizClosed.clear();
+  }
+  aSteps.forEach((oStep, nIndex) => {
+    const oLi = $('wiz').querySelector(`li[data-step="${oStep.id}"]`);
+    oLi.className = oStep.state;
+    const oMark = oLi.querySelector('.wiz-mark');
+    if (oStep.state === 'busy') oMark.replaceChildren(oSpin());
+    else oMark.textContent = O_WIZ_MARK[oStep.state] || String(nIndex + 1);
+    oLi.querySelector('.wiz-title').textContent = oStep.title;
+    oLi.querySelector('.wiz-sum').textContent = oStep.summary ? `— ${oStep.summary}` : '';
+    const bActive = ['current', 'busy', 'failed'].includes(oStep.state);
+    const bOpen = oStep.state !== 'todo' && (bActive ? !sWizClosed.has(oStep.id) : sWizOpen.has(oStep.id));
+    oLi.querySelector('.wiz-body').hidden = !bOpen;
+    const oHead = oLi.querySelector('.wiz-head');
+    oHead.disabled = oStep.state === 'todo';
+    oHead.setAttribute('aria-expanded', String(bOpen));
+  });
+  // Дошли до ККТ, а для ЕСМ не выбрана ККТ АТОЛ — сразу ищем.
+  if (sWizCurrent === 'kkt' && !bAtolDevice(aDevices.find((o) => o.id === fEsmDeviceId())) && !oWizFind.busy && !oWizFind.done) pWizardFindAtol();
+  fRenderWizardKkt();
+}
+
+function fWizardToggle(oHead) {
+  const oLi = oHead.closest('li');
+  const sId = oLi.dataset.step;
+  const sSet = ['current', 'busy', 'failed'].includes(oLi.className) ? sWizClosed : sWizOpen;
+  if (sSet.has(sId)) sSet.delete(sId);
+  else sSet.add(sId);
+  fRenderWizard();
+}
+
+/** Шаг «ККТ АТОЛ»: найденные ККТ — одной кнопкой «Подключить». */
+function fRenderWizardKkt() {
+  const aNew = oWizFind.found.filter((o) => !o.heldBy);
+  const oDevice = aDevices.find((o) => o.id === fEsmDeviceId());
+  const oState = $('wiz-kkt-state');
+  let bError = false;
+  const bHave = Boolean(oDevice && bAtolDevice(oDevice));
+  if (bHave) {
+    if (oEsm?.kkt) oState.textContent = `ККТ «${oDevice.name}» подключена, ЕСМ её видит: ${oEsm.kkt.model}, ЗН ${oEsm.kkt.serial}.`;
+    else {
+      oState.textContent = oDevice.isActive ? $('esm-state').textContent
+        : `ККТ «${oDevice.name}» добавлена, но не подключена${oDevice.lastError ? `: ${oDevice.lastError}` : ''}. Нажмите «Подключить»; не выходит — проверьте кабель и питание, или что ККТ не занята другой программой.`;
+      bError = true;
+    }
+  } else if (oWizFind.busy) {
+    oState.replaceChildren(oSpin(), ' Ищу ККТ АТОЛ…');
+  } else if (oWizFind.error) {
+    oState.textContent = oWizFind.error;
+    bError = true;
+  } else if (oWizFind.done && !aNew.length) {
+    oState.textContent = 'ККТ АТОЛ не найдена — проверьте, что она включена и подключена кабелем USB, затем нажмите «Искать снова».';
+    bError = true;
+  } else if (aNew.length === 1) {
+    oState.textContent = `Найдена ККТ АТОЛ: ${aNew[0].description || aNew[0].com}.`;
+  } else if (aNew.length > 1) {
+    oState.textContent = 'Найдено несколько ККТ АТОЛ — выберите ту, что будет работать с ЕСМ:';
+  } else {
+    oState.textContent = '';
+  }
+  oState.className = bError ? 'state error' : 'state';
+  const sWas = $('wiz-kkt-list').querySelector('input:checked')?.value;
+  $('wiz-kkt-list').replaceChildren(...(!bHave && aNew.length > 1 ? aNew.map((oFound, nIndex) => {
+    const oLabel = document.createElement('label');
+    const oRadio = Object.assign(document.createElement('input'), { type: 'radio', name: 'wiz-kkt', value: String(nIndex) });
+    oRadio.checked = sWas === String(nIndex);
+    oLabel.append(oRadio, ` ${oFound.description || oFound.com}`);
+    return oLabel;
+  }) : []));
+  $('wiz-kkt-add').hidden = bHave ? oDevice.isActive : !aNew.length;
+  $('wiz-kkt-find').hidden = bHave;
+  $('wiz-kkt-find').disabled = oWizFind.busy;
+}
+
+async function pWizardFindAtol() {
+  if (oWizFind.busy) return;
+  oWizFind.busy = true;
+  oWizFind.error = '';
+  fRenderWizard();
+  try {
+    oWizFind.found = (await pApi('GET', 'agentFind')).filter((o) => o.model === 'atol' && !o.error);
+  } catch (oError) {
+    oWizFind.found = [];
+    oWizFind.error = `Поиск не удался: ${oError.message}`;
+  } finally {
+    oWizFind.busy = false;
+    oWizFind.done = true;
+    fRenderWizard();
+  }
+}
+
+/** Добавить найденную ККТ АТОЛ и подключить: как «Новая ККТ» с каналом USB. */
+async function pWizardAddAtol(oButton) {
+  // ККТ АТОЛ уже добавлена, но не подключена — только подключить.
+  const oDevice = aDevices.find((o) => o.id === fEsmDeviceId());
+  if (oDevice && bAtolDevice(oDevice)) {
+    fButtonBusy(oButton, true);
+    try {
+      await pApi('POST', `activateDevice?deviceID=${encodeURIComponent(oDevice.id)}`);
+      oNotify.success(`ККТ «${oDevice.name}» подключена`);
+    } catch (oError) {
+      oNotify.error(`ККТ не подключилась: ${oError.message}`);
+    } finally {
+      fButtonBusy(oButton, false);
+      await pRefreshDevices().catch(() => {});
+      await pLoadEsm();
+    }
+    return;
+  }
+  const aNew = oWizFind.found.filter((o) => !o.heldBy);
+  const nPick = aNew.length > 1 ? Number($('wiz-kkt-list').querySelector('input:checked')?.value ?? -1) : 0;
+  const oFound = aNew[nPick];
+  if (!oFound) {
+    oNotify.warning('Выберите ККТ');
+    return;
+  }
+  fButtonBusy(oButton, true);
+  let oAdded = null;
+  try {
+    const oBase = await pApi('GET', 'utils/deviceParametersStruct');
+    const oConn = { ...oBase.connectionSettings, model: 500, ofdChannel: oBase.connectionSettings.ofdChannel || 'auto' };
+    delete oConn.channel;
+    // Одна ККТ — USB «авто»; несколько — каждая на своём порту.
+    if (aNew.length > 1 && oFound.com) Object.assign(oConn, { port: 'com', com: oFound.com, baudRate: 115200 });
+    else Object.assign(oConn, { port: 'usb', usbDevice: 'auto', com: '' });
+    oAdded = await pApi('POST', 'devices', { name: 'АТОЛ', connectionSettings: oConn });
+    sConnecting.add(oAdded.id);
+    sBusy.add(oAdded.id);
+    await pRefreshDevices().catch(() => {});
+    await pApi('POST', `activateDevice?deviceID=${encodeURIComponent(oAdded.id)}`);
+    oNotify.success(`ККТ «${oAdded.name}» добавлена и подключена`);
+  } catch (oError) {
+    oNotify[oAdded ? 'warning' : 'error'](oAdded ? `ККТ добавлена, но не подключилась: ${oError.message}` : oError.message);
+  } finally {
+    if (oAdded) {
+      sConnecting.delete(oAdded.id);
+      sBusy.delete(oAdded.id);
+    }
+    fButtonBusy(oButton, false);
+    oWizFind.done = false;
+    oWizFind.found = [];
+    await pRefreshDevices().catch(() => {});
+    await pLoadEsm();
   }
 }
 
@@ -1812,6 +1982,13 @@ async function pStart() {
   $('pinst-upload').addEventListener('click', () => $('pinst-file').click());
   $('pinst-file').addEventListener('change', (oEvent) => pPinstFile(oEvent.currentTarget));
   $('pinst-copy').addEventListener('click', () => pCopy($('pinst-command')));
+  $('wiz').addEventListener('click', (oEvent) => {
+    const oHead = oEvent.target.closest('.wiz-head');
+    if (oHead && !oHead.disabled) fWizardToggle(oHead);
+  });
+  $('wiz-kkt-find').addEventListener('click', () => pWizardFindAtol());
+  $('wiz-kkt-add').addEventListener('click', (oEvent) => pWizardAddAtol(oEvent.currentTarget));
+  $('wiz-kkt-other').addEventListener('click', () => fOpenDeviceDialog(null, 'atol').catch((oError) => oNotify.error(oError.message)));
   $('notify').addEventListener('mouseenter', fNotifyPause);
   $('notify').addEventListener('mouseleave', () => { if (aNotifyQueue.length) fNotifyResume(); });
   $('restart-button').addEventListener('click', (oEvent) => pRestart(oEvent.currentTarget));

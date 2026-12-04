@@ -137,78 +137,124 @@
     </section>
 
     <section class="panel" data-pane="piot" role="tabpanel" aria-labelledby="tab-piot">
-      <h2>ЕСМ АО «ЕСП» — установка</h2>
-      <p class="muted">Скачайте архив ЕСМ в <a href="https://lk.ao-esp.ru/" target="_blank" rel="noopener">личном
-        кабинете АО «ЕСП»</a>: «Скачать ПО» → «Фискальный регистратор» → «АТОЛ» → «Своё решение» → ваша система.
-        Сервер кассы найдёт архив в «Загрузках» и установит драйвер ККТ АТОЛ, ЕСМ, контроллер ЛМ ЧЗ и локальный
-        модуль «Честного знака» (его — с сайта оператора). Пока — только для ККТ АТОЛ.</p>
-      <div class="inline-form">
-        <label>Архив
-          <select id="pinst-pack"></select>
-        </label>
-        <button type="button" id="pinst-refresh">Обновить</button>
-        <button type="button" id="pinst-upload">Загрузить архив…</button>
-        <input type="file" id="pinst-file" accept=".zip,application/zip" hidden>
-      </div>
-      <p class="state" id="pinst-state"></p>
-      <ul class="steps" id="pinst-plan"></ul>
-      <div class="actions" id="pinst-run-row" hidden>
-        <button type="button" class="primary" id="pinst-run">Установить</button>
-      </div>
-      <div id="pinst-command-row" hidden>
-        <p>На Linux установка требует прав администратора — выполните в терминале этого компьютера:</p>
-        <div class="copy-row">
-          <code id="pinst-command"></code>
-          <button type="button" id="pinst-copy">Скопировать</button>
+      <h2>ТС ПИоТ ЕСМ АО «ЕСП»</h2>
+      <p class="muted">Сервер кассы установит и настроит «Единый сервисный модуль» по шагам: драйвер ККТ АТОЛ, ЕСМ,
+        локальный модуль «Честного знака», подключение ККТ, смена, регистрация. Пройденные шаги отмечены ✓ — их
+        можно раскрыть щелчком. Программы «Тест драйвера» и ЕСМ открывать не нужно. Пока — только для ККТ АТОЛ.</p>
+      <ol class="wizard" id="wiz">
+        <li data-step="pack">
+          <button type="button" class="wiz-head"><span class="wiz-mark"></span><span class="wiz-title"></span><span class="wiz-sum"></span></button>
+          <div class="wiz-body">
+            <p class="muted">Скачайте архив ЕСМ в <a href="https://lk.ao-esp.ru/" target="_blank" rel="noopener">личном
+              кабинете АО «ЕСП»</a>: «Скачать ПО» → «Фискальный регистратор» → «АТОЛ» → «Своё решение» → ваша система.
+              Сервер кассы найдёт его в «Загрузках» — или загрузите его кнопкой.</p>
+            <div class="inline-form">
+              <label>Архив
+                <select id="pinst-pack"></select>
+              </label>
+              <button type="button" id="pinst-refresh">Обновить</button>
+              <button type="button" id="pinst-upload">Загрузить архив…</button>
+              <input type="file" id="pinst-file" accept=".zip,application/zip" hidden>
+            </div>
+          </div>
+        </li>
+        <li data-step="install">
+          <button type="button" class="wiz-head"><span class="wiz-mark"></span><span class="wiz-title"></span><span class="wiz-sum"></span></button>
+          <div class="wiz-body">
+            <p class="state" id="pinst-state"></p>
+            <ul class="steps" id="pinst-plan"></ul>
+            <div class="actions" id="pinst-run-row" hidden>
+              <button type="button" class="primary" id="pinst-run">Установить</button>
+            </div>
+            <div id="pinst-command-row" hidden>
+              <p>На Linux установка требует прав администратора — выполните в терминале этого компьютера:</p>
+              <div class="copy-row">
+                <code id="pinst-command"></code>
+                <button type="button" id="pinst-copy">Скопировать</button>
+              </div>
+            </div>
+            <details id="pinst-log-box" hidden>
+              <summary>Журнал установки</summary>
+              <pre class="log" id="pinst-log"></pre>
+            </details>
+          </div>
+        </li>
+        <li data-step="kkt">
+          <button type="button" class="wiz-head"><span class="wiz-mark"></span><span class="wiz-title"></span><span class="wiz-sum"></span></button>
+          <div class="wiz-body">
+            <p class="state" id="wiz-kkt-state"></p>
+            <div id="wiz-kkt-list" class="wiz-choices"></div>
+            <div class="actions">
+              <button type="button" class="primary" id="wiz-kkt-add" hidden>Подключить</button>
+              <button type="button" id="wiz-kkt-find">Искать снова</button>
+              <button type="button" id="wiz-kkt-other">Другое подключение…</button>
+            </div>
+            <div class="inline-form" id="esm-device-row" hidden>
+              <label>ККТ для ЕСМ
+                <select id="esm-device"></select>
+              </label>
+            </div>
+          </div>
+        </li>
+        <li data-step="shift">
+          <button type="button" class="wiz-head"><span class="wiz-mark"></span><span class="wiz-title"></span><span class="wiz-sum"></span></button>
+          <div class="wiz-body">
+            <form id="esm-shift-form" class="inline-form" autocomplete="off" hidden>
+              <label>Кассир
+                <input name="operator" id="esm-operator" maxlength="64" value="Администратор">
+              </label>
+              <button type="button" class="primary" id="esm-reopen" hidden>Переоткрыть смену</button>
+              <button type="button" class="primary" id="esm-open" hidden>Открыть смену</button>
+              <button type="button" id="esm-close" hidden>Закрыть смену</button>
+            </form>
+            <p class="muted" id="esm-shift-hint" hidden></p>
+          </div>
+        </li>
+        <li data-step="register">
+          <button type="button" class="wiz-head"><span class="wiz-mark"></span><span class="wiz-title"></span><span class="wiz-sum"></span></button>
+          <div class="wiz-body">
+            <p class="muted">ЕСМ зарегистрирует ТС ПИоТ в АО «ЕСП» и запишет его в ККТ. Нужна открытая смена и интернет.</p>
+            <div class="actions" id="esm-register-row" hidden>
+              <button type="button" class="primary" id="esm-register">Зарегистрировать ТС ПИоТ</button>
+            </div>
+          </div>
+        </li>
+        <li data-step="lm">
+          <button type="button" class="wiz-head"><span class="wiz-mark"></span><span class="wiz-title"></span><span class="wiz-sum"></span></button>
+          <div class="wiz-body">
+            <form id="esm-lm-form" class="inline-form" autocomplete="off" hidden>
+              <label>Логин ЛМ ЧЗ
+                <input name="login" id="esm-lm-login" maxlength="64">
+              </label>
+              <label>Пароль ЛМ ЧЗ
+                <input name="password" id="esm-lm-password" type="password" maxlength="64" value="admin">
+              </label>
+              <button type="submit">Сохранить</button>
+            </form>
+            <p class="muted" id="esm-lm-hint" hidden>Логин и пароль, заданные при установке локального модуля «Честного
+              знака» (сервер кассы ставит его с логином и паролем admin). С ними ЕСМ проверяет коды без связи с
+              «Честным знаком».</p>
+          </div>
+        </li>
+        <li data-step="piot">
+          <button type="button" class="wiz-head"><span class="wiz-mark"></span><span class="wiz-title"></span><span class="wiz-sum"></span></button>
+          <div class="wiz-body">
+            <p class="muted">Касса проверяет коды маркировки через модуль, указанный выше в «Модуле проверки кодов».</p>
+            <div class="actions" id="esm-piot-row" hidden>
+              <button type="button" class="primary" id="esm-use-piot">Проверять коды через этот ЕСМ</button>
+            </div>
+          </div>
+        </li>
+      </ol>
+
+      <div class="wiz-status">
+        <div class="inline-form">
+          <h3>Состояние ЕСМ</h3>
+          <button type="button" id="esm-refresh">Обновить</button>
         </div>
+        <p class="state" id="esm-state"></p>
+        <dl class="cert" id="esm-info"></dl>
       </div>
-      <details id="pinst-log-box" hidden>
-        <summary>Журнал установки</summary>
-        <pre class="log" id="pinst-log"></pre>
-      </details>
-    </section>
-
-    <section class="panel" data-pane="piot" role="tabpanel" aria-labelledby="tab-piot">
-      <h2>ЕСМ АО «ЕСП» — настройка</h2>
-      <p class="muted">Если ТС ПИоТ — «Единый сервисный модуль» АО «ЕСП», сервер кассы настроит его сам: откроет
-        смену на ККТ, зарегистрирует ТС ПИоТ и покажет его состояние. Программы «Тест драйвера» и ЕСМ открывать не
-        нужно.</p>
-      <div class="inline-form">
-        <label>ККТ
-          <select id="esm-device"></select>
-        </label>
-        <button type="button" id="esm-refresh">Обновить</button>
-      </div>
-      <p class="state" id="esm-state"></p>
-      <dl class="cert" id="esm-info"></dl>
-
-      <form id="esm-shift-form" class="inline-form" autocomplete="off" hidden>
-        <label>Кассир
-          <input name="operator" id="esm-operator" maxlength="64" value="Администратор">
-        </label>
-        <button type="button" class="primary" id="esm-reopen" hidden>Переоткрыть смену</button>
-        <button type="button" class="primary" id="esm-open" hidden>Открыть смену</button>
-        <button type="button" id="esm-close" hidden>Закрыть смену</button>
-      </form>
-      <p class="muted" id="esm-shift-hint" hidden></p>
-      <div class="actions" id="esm-register-row" hidden>
-        <button type="button" class="primary" id="esm-register">Зарегистрировать ТС ПИоТ</button>
-      </div>
-      <div class="actions" id="esm-piot-row" hidden>
-        <button type="button" class="primary" id="esm-use-piot">Проверять коды через этот ЕСМ</button>
-      </div>
-
-      <form id="esm-lm-form" class="inline-form" autocomplete="off" hidden>
-        <label>Логин ЛМ ЧЗ
-          <input name="login" id="esm-lm-login" maxlength="64">
-        </label>
-        <label>Пароль ЛМ ЧЗ
-          <input name="password" id="esm-lm-password" type="password" maxlength="64" value="admin">
-        </label>
-        <button type="submit">Сохранить</button>
-      </form>
-      <p class="muted" id="esm-lm-hint" hidden>Логин и пароль, заданные при установке локального модуля «Честного
-        знака» (по умолчанию — admin и admin). С ними ЕСМ проверяет коды без связи с «Честным знаком».</p>
     </section>
 
     <section class="panel" data-pane="update" role="tabpanel" aria-labelledby="tab-update">

@@ -76,12 +76,13 @@ import { aUserNames, bCheckBasic, fAddUser, fDeleteUser } from './users.js';
 
 const N_MAX_BODY = 1024 * 1024;
 
-// Страница настроек: три файла, читаются при запуске. Отдаются только они —
+// Страница настроек: четыре файла, читаются при запуске. Отдаются только они —
 // путь из запроса в файловую систему не попадает.
 const O_UI = Object.fromEntries([
   ['/', 'settings.html', 'text/html'],
   ['/settings.js', 'settings.js', 'text/javascript'],
   ['/settings.css', 'settings.css', 'text/css'],
+  ['/wizard.js', 'wizard.js', 'text/javascript'],
 ].map(([sPath, sFile, sType]) => [sPath, {
   aBody: readFileSync(new URL(`./ui/${sFile}`, import.meta.url)),
   sType: `${sType}; charset=utf-8`,
@@ -471,9 +472,10 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
 
     // ЕСМ «под ключ» для ККТ deviceID: смена, регистрация ТС ПИоТ, ЛМ ЧЗ.
     if (sPath === '/api/v2/agentEsm') {
-      const oDevice = oRegistry.oGet(sDeviceId);
-      const sSerial = await pDeviceSerial(oDevice);
-      const pState = async () => ({ ...await pEsmState(sSerial), deviceSerial: sSerial, piotTarget: sPiotTarget(), shift: await pDeviceShift(oDevice) });
+      // Без ККТ (мастер ТС ПИоТ до шага «ККТ АТОЛ») — состояние самого ЕСМ.
+      const oDevice = sMethod === 'GET' && !sDeviceId && !oRegistry.aList().length ? null : oRegistry.oGet(sDeviceId);
+      const sSerial = oDevice ? await pDeviceSerial(oDevice) : '';
+      const pState = async () => ({ ...await pEsmState(sSerial), deviceSerial: sSerial, piotTarget: sPiotTarget(), shift: oDevice ? await pDeviceShift(oDevice) : null });
       if (sMethod === 'GET') return fSend(oRes, 200, await pState());
       if (sMethod === 'POST') {
         const oBody = await pReadJson(oReq);

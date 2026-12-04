@@ -104,6 +104,35 @@ ul.steps .install .mark { color: var(--accent); }
 ul.steps .done .mark { color: var(--ok); }
 ul.steps .failed .mark, ul.steps .failed .note { color: var(--err); }
 ul.steps .note { color: var(--muted); }
+ul.steps .running { font-weight: 600; }
+ul.steps .running .mark { color: var(--accent); }
+
+/* Мастер ТС ПИоТ ЕСМ (wizard.js): шаги по порядку, текущий раскрыт. */
+ol.wizard { list-style: none; padding: 0; margin: 12px 0; counter-reset: wiz; }
+ol.wizard > li { border-left: 2px solid var(--line); padding: 0 0 10px 14px; margin-left: 10px; position: relative; }
+ol.wizard > li:last-child { padding-bottom: 0; }
+ol.wizard > li.done { border-left-color: var(--ok); }
+.wiz-head {
+  display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; background: none; border: 0; padding: 4px 0;
+  color: inherit; font: inherit; cursor: pointer;
+}
+.wiz-head:disabled { opacity: 1; cursor: default; }
+.wiz-mark {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.6em; height: 1.6em; margin-left: -1.55em;
+  border-radius: 50%; background: var(--panel); border: 2px solid var(--line); font-size: 13px; color: var(--muted); align-self: center;
+}
+.wiz-title { font-weight: 600; }
+.wiz-sum { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+li.done .wiz-mark { border-color: var(--ok); color: var(--ok); }
+li.current .wiz-mark, li.busy .wiz-mark { border-color: var(--accent); color: var(--accent); }
+li.failed .wiz-mark { border-color: var(--err); color: var(--err); }
+li.failed .wiz-sum { color: var(--err); }
+li.todo .wiz-title, li.todo .wiz-mark { color: var(--muted); font-weight: 400; }
+li.busy .wiz-mark .spin { width: .9em; height: .9em; }
+.wiz-body { padding: 2px 0 6px; }
+.wiz-choices label { display: block; margin: 4px 0; }
+.wiz-status { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
+.wiz-status h3 { margin: 0; font-size: 15px; }
 pre.log { max-height: 320px; overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
 #pinst-command { overflow-wrap: anywhere; }
 details ul { padding-left: 20px; }
@@ -111,10 +140,11 @@ details li { margin: 6px 0; }
 button:disabled { opacity: .55; cursor: default; }
 
 /* Индикатор занятости (settings.js, fButtonBusy): кружок на нажатой кнопке. */
-button.busy::after {
+button.busy::after, .spin {
   content: ''; display: inline-block; width: .8em; height: .8em; margin-left: 8px; vertical-align: -.1em;
   border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: busy-spin .8s linear infinite;
 }
+.spin { margin-left: 0; box-sizing: border-box; }
 @keyframes busy-spin { to { transform: rotate(360deg); } }
 button.danger, button.danger-text { background: var(--err); border-color: var(--err); color: var(--err-text); }
 
