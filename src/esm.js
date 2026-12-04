@@ -1,0 +1,177 @@
+// ТС ПИоТ «Единый сервисный модуль» (ЕСМ) АО «ЕСП» — настройка из агента
+// «под ключ»: агент сам открывает смену на своей ККТ, регистрирует экземпляр
+// ТС ПИоТ и показывает его состояние. Окна «Теста драйвера» и программы ЕСМ
+// пользователю не нужны.
+//
+// ЕСМ управляется REST API оркестратора (служба esm-orchestrator,
+// http://127.0.0.1:51077) — так же работает и программа esm-gui. Методы
+// описаны в инструкции ЕСП «Подключение нескольких ККТ к ТС ПИоТ»; формат
+// ответов проверен на стенде 04.12.2026 (ЕСМ 1.6.4.3, Linux, АТОЛ 30Ф):
+//   GET  /api/v1/dkktList             ККТ, которые ЕСМ видит через драйвер:
+//                                     kktSerial, fnSerial, kktInn, kktRnm,
+//                                     modelName, dkktPort, shiftState
+//   GET  /api/v1/instances/info       экземпляры ТС ПИоТ (204 — нет ни одного)
+//   POST /api/v1/tspiot               создать экземпляр {id, port, softPort, dkktPort}
+//   PUT  /api/v1/tspiot               зарегистрировать {id, kktSerial, fnSerial,
+//                                     kktInn} → {tspiotId}; нужна открытая смена
+//   GET  /api/v1/instances/info/{id}  state, clientPort, licenses, regData
+//   GET  /api/v1/status/{id}          esp, gismt, lm, lmController, … {code, error}
+//   GET|PUT /api/v1/settings/lm/{id}  ЛМ ЧЗ: address, port (контроллер, 50063),
+//                                     login, password (учётка самого ЛМ ЧЗ)
+// Ошибки — {error: {code, text}}, иногда с HTTP 200.
+//
+// Драйвер ККТ «для ЕСМ» (АТОЛ — служба atol-grpc-service) ЕСМ находит сам;
+// агенту для этого ничего настраивать не нужно (README, «ТС ПИоТ и ККТ»).
+
+import { pHttpFetch } from './http-fetch.js';
+
+export const S_ESM_URL = process.env.KKT_AGENT_ESM_URL || 'http://127.0.0.1:51077';
+// Порты экземпляра по умолчанию — как у программы ЕСМ (первая ККТ); для
+// следующих — по одному выше (инструкция ЕСП о нескольких ККТ).
+const N_PORT = 50401;
+const N_SOFT_PORT = 51401;
+
+export class EsmError extends Error {}
+
+async function pCall(sMethod, sPath, oBody) {
+  let oRes;
+  try {
+    oRes = await pHttpFetch(S_ESM_URL + sPath, {
+      method: sMethod,
+      headers: oBody ? { 'Content-Type': 'application/json' } : {},
+      body: oBody ? JSON.stringify(oBody) : undefined,
+    });
+  } catch (oError) {
+    throw new EsmError(`ЕСМ не отвечает (${S_ESM_URL}): служба esm-orchestrator не установлена или не запущена`, { cause: oError });
+  }
+  const sText = await oRes.text();
+  if (oRes.status === 204 || !sText) return { nStatus: oRes.status, oBody: null };
+  let oJson;
+  try {
+    oJson = JSON.parse(sText);
+  } catch {
+    throw new EsmError(`ЕСМ ответил не JSON (HTTP ${oRes.status})`);
+  }
+  if (oJson?.error) {
+    const oError = new EsmError(String(oJson.error.text || oJson.error.description || `ошибка ${oJson.error.code}`).replace(/^error \d+:\s*/, ''));
+    oError.nCode = oJson.error.code;
+    throw oError;
+  }
+  if (!oRes.ok) throw new EsmError(`ЕСМ ответил HTTP ${oRes.status}`);
+  return { nStatus: oRes.status, oBody: oJson };
+}
+
+const sDigits = (v) => String(v ?? '').replace(/^0+/, '');
+
+/** ККТ, которые ЕСМ видит через драйвер. */
+async function aDkktList() {
+  return (await pCall('GET', '/api/v1/dkktList')).oBody?.kkt ?? [];
+}
+
+/** Экземпляры ТС ПИоТ ([] — нет ни одного). */
+async function aInstances() {
+  return (await pCall('GET', '/api/v1/instances/info')).oBody?.instances ?? [];
+}
+
+/** Состояние одной проверки ЕСМ ({code, error}) — для страницы. */
+const oCheck = (o) => (o ? { ok: o.code === 0, text: o.error || o.status || '' } : null);
+
+/**
+ * Состояние ЕСМ для ККТ с заводским номером sSerial (пусто — первая, что
+ * видит ЕСМ): {available, version, kkt, instance, status, lm, piotUrl}.
+ * ЕСМ не отвечает — {available: false, error}.
+ */
+export async function pEsmState(sSerial = '') {
+  let sVersion;
+  let aKkt;
+  try {
+    sVersion = (await pCall('GET', '/api/v1/info')).oBody?.version ?? '';
+    aKkt = await aDkktList();
+  } catch (oError) {
+    return { available: false, error: oError.message };
+  }
+  const oKkt = (sSerial ? aKkt.find((o) => sDigits(o.kktSerial) === sDigits(sSerial)) : aKkt[0]) ?? null;
+  const oState = {
+    available: true,
+    version: sVersion,
+    kkts: aKkt.map((o) => o.kktSerial),
+    kkt: oKkt && {
+      serial: oKkt.kktSerial, fn: oKkt.fnSerial, inn: oKkt.kktInn, rnm: oKkt.kktRnm,
+      model: oKkt.modelName, driver: [oKkt.manufacturer, oKkt.dkktVersion].filter(Boolean).join(' '),
+      dkktPort: Number(oKkt.dkktPort) || 0, shiftOpened: /открыт/i.test(oKkt.shiftState || ''), shiftState: oKkt.shiftState || '',
+    },
+    instance: null,
+  };
+  if (!oKkt) return oState;
+  const oInst = (await aInstances()).find((o) => sDigits(o.id) === sDigits(oKkt.kktSerial));
+  if (!oInst) return oState;
+  const sId = encodeURIComponent(oInst.id);
+  const [oInfo, oStatus, oLm] = await Promise.all([
+    pCall('GET', `/api/v1/instances/info/${sId}`).then((o) => o.oBody, (oError) => ({ error: oError.message })),
+    pCall('GET', `/api/v1/status/${sId}`).then((o) => o.oBody, (oError) => ({ error: oError.message })),
+    pCall('GET', `/api/v1/settings/lm/${sId}`).then((o) => o.oBody, () => null),
+  ]);
+  const oLicense = (oInfo?.licenses ?? []).find((o) => o.isActive) ?? oInfo?.licenses?.[0] ?? null;
+  oState.instance = {
+    id: oInst.id,
+    softPort: oInst.softPort,
+    serviceState: oInst.serviceState,
+    state: oInfo?.state || oInfo?.error || '',
+    registered: Boolean(oInfo?.regData?.tspiotId),
+    tspiotId: oInfo?.regData?.tspiotId || '',
+    license: oLicense && { active: Boolean(oLicense.isActive), till: oLicense.activeTill || '' },
+  };
+  oState.status = oStatus?.error ? { error: oStatus.error } : {
+    esm: oStatus?.controlModule ? { ok: oStatus.controlModule.code === 0, text: oStatus.controlModule.status || oStatus.controlModule.error || '' } : null,
+    esp: oCheck(oStatus?.esp),
+    gismt: oCheck(oStatus?.gismt),
+    lm: oCheck(oStatus?.lm),
+    lmController: oCheck(oStatus?.lmController),
+  };
+  // Пароль ЛМ ЧЗ ЕСМ отдаёт открытым — наружу только логин.
+  oState.lm = oLm && { address: oLm.address, port: oLm.port, login: oLm.login };
+  oState.piotUrl = `https://localhost:${oInst.softPort || N_SOFT_PORT}`;
+  return oState;
+}
+
+/**
+ * Зарегистрировать ТС ПИоТ для ККТ: создать экземпляр (если его нет) и
+ * отправить регистрационные данные ККТ — заводской номер, номер ФН, ИНН. Смена
+ * на ККТ должна быть открыта: ЕСМ читает её данные через драйвер.
+ */
+export async function pEsmRegister(sSerial = '') {
+  const oState = await pEsmState(sSerial);
+  if (!oState.available) throw new EsmError(oState.error);
+  const oKkt = oState.kkt;
+  if (!oKkt) {
+    throw new EsmError(oState.kkts.length
+      ? `ЕСМ не видит эту ККТ (видит: ${oState.kkts.join(', ')})`
+      : 'ЕСМ не видит ни одной ККТ: проверьте, что установлен драйвер ККТ из дистрибутива ЕСМ и его служба запущена');
+  }
+  if (!oKkt.shiftOpened) throw new EsmError('Смена на ККТ закрыта: откройте смену, затем регистрируйте ТС ПИоТ');
+  if (!oState.instance) {
+    const aAll = await aInstances();
+    const nShift = aAll.length ? Math.max(...aAll.map((o) => Number(o.softPort) - N_SOFT_PORT), ...aAll.map((o) => Number(o.port) - N_PORT)) + 1 : 0;
+    await pCall('POST', '/api/v1/tspiot', {
+      id: oKkt.serial, port: N_PORT + nShift, softPort: N_SOFT_PORT + nShift, dkktPort: oKkt.dkktPort || 4042,
+    });
+  }
+  const { oBody } = await pCall('PUT', '/api/v1/tspiot', {
+    id: oState.instance?.id ?? oKkt.serial, kktSerial: oKkt.serial, fnSerial: oKkt.fn, kktInn: oKkt.inn,
+  });
+  return { tspiotId: oBody?.tspiotId || '', state: await pEsmState(oKkt.serial) };
+}
+
+/** Учётка ЛМ ЧЗ для экземпляра ТС ПИоТ этой ККТ (адрес контроллера — как был). */
+export async function pEsmSetLm(sSerial, { login, password } = {}) {
+  if (!login || !password) throw new EsmError('Укажите логин и пароль ЛМ ЧЗ — те, что задавали при его установке');
+  const oState = await pEsmState(sSerial);
+  if (!oState.available) throw new EsmError(oState.error);
+  if (!oState.instance) throw new EsmError('Сначала зарегистрируйте ТС ПИоТ');
+  const sId = encodeURIComponent(oState.instance.id);
+  const oNow = (await pCall('GET', `/api/v1/settings/lm/${sId}`)).oBody ?? {};
+  await pCall('PUT', `/api/v1/settings/lm/${sId}`, {
+    address: oNow.address || '127.0.0.1', port: oNow.port || 50063, login: String(login), password: String(password),
+  });
+  return pEsmState(sSerial);
+}

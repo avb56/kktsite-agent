@@ -136,6 +136,48 @@
       </details>
     </section>
 
+    <section class="panel" data-pane="piot" role="tabpanel" aria-labelledby="tab-piot">
+      <h2>ЕСМ АО «ЕСП» — настройка</h2>
+      <p class="muted">Если ТС ПИоТ — «Единый сервисный модуль» АО «ЕСП», сервер кассы настроит его сам: откроет
+        смену на ККТ, зарегистрирует ТС ПИоТ и покажет его состояние. Программы «Тест драйвера» и ЕСМ открывать не
+        нужно.</p>
+      <div class="inline-form">
+        <label>ККТ
+          <select id="esm-device"></select>
+        </label>
+        <button type="button" id="esm-refresh">Обновить</button>
+      </div>
+      <p class="state" id="esm-state"></p>
+      <dl class="cert" id="esm-info"></dl>
+
+      <form id="esm-shift-form" class="inline-form" autocomplete="off" hidden>
+        <label>Кассир
+          <input name="operator" id="esm-operator" maxlength="64" value="Администратор">
+        </label>
+        <button type="submit" class="primary">Открыть смену</button>
+      </form>
+      <p class="muted" id="esm-shift-hint" hidden>Регистрация ТС ПИоТ выполняется при открытой смене. Номер и
+        состояние смены кассе «ККТ Сайт» не важны: смену можно открыть сейчас, кассир затем просто продолжит работу.</p>
+      <div class="actions" id="esm-register-row" hidden>
+        <button type="button" class="primary" id="esm-register">Зарегистрировать ТС ПИоТ</button>
+      </div>
+      <div class="actions" id="esm-piot-row" hidden>
+        <button type="button" class="primary" id="esm-use-piot">Проверять коды через этот ЕСМ</button>
+      </div>
+
+      <form id="esm-lm-form" class="inline-form" autocomplete="off" hidden>
+        <label>Логин ЛМ ЧЗ
+          <input name="login" id="esm-lm-login" maxlength="64">
+        </label>
+        <label>Пароль ЛМ ЧЗ
+          <input name="password" id="esm-lm-password" type="password" maxlength="64">
+        </label>
+        <button type="submit">Сохранить</button>
+      </form>
+      <p class="muted" id="esm-lm-hint" hidden>Логин и пароль, заданные при установке локального модуля «Честного
+        знака». С ними ЕСМ проверяет коды без связи с «Честным знаком».</p>
+    </section>
+
     <section class="panel" data-pane="update" role="tabpanel" aria-labelledby="tab-update">
       <h2>Версия и обновление</h2>
       <p id="update-version"></p>

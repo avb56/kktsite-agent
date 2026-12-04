@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { hostname, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const sDataDir = mkdtempSync(join(tmpdir(), 'kkt-agent-piot-'));
@@ -70,11 +70,11 @@ async function pCall(sMethod, sPath, vBody, oHeaders = {}) {
   return { nStatus: oRes.status, oBody, oHeaders: oRes.headers };
 }
 
-test('адрес модуля по умолчанию — имя этого ПК и порт 51401', async () => {
+test('адрес модуля по умолчанию — localhost и порт 51401', async () => {
   const { nStatus, oBody } = await pCall('GET', '/api/v2/agentPiot');
   assert.equal(nStatus, 200);
   assert.equal(oBody.url, '');
-  assert.equal(oBody.target, `https://${hostname().toLowerCase()}:51401`);
+  assert.equal(oBody.target, 'https://localhost:51401');
   assert.equal(oBody.fingerprint, null);
 });
 

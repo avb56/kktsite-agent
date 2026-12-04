@@ -92,7 +92,8 @@ dl.cert dt { color: var(--muted); }
 dl.cert dd { margin: 0; overflow-wrap: anywhere; }
 #https-on .actions, #update-controls .actions, #piot-result .actions, #restart-panel .actions { margin-left: 0; }
 #piot-url { width: 22em; max-width: 100%; }
-#piot-result .state { margin-left: 0; }
+#piot-result .state, #esm-state { margin-left: 0; }
+#esm-register-row, #esm-piot-row { margin-left: 0; }
 details ul { padding-left: 20px; }
 details li { margin: 6px 0; }
 button:disabled { opacity: .55; cursor: default; }

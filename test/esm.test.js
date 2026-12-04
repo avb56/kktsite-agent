@@ -1,0 +1,111 @@
+// ЕСМ «под ключ» (src/esm.js) — против поддельного оркестратора: ответы — как у
+// ЕСМ 1.6.4.3 на стенде 04.12.2026.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+
+const oFake = {
+  bShiftOpened: false,
+  aInstances: [],
+  aCalls: [],
+  bRegistered: false,
+};
+
+const oServer = createServer((oReq, oRes) => {
+  let sBody = '';
+  oReq.on('data', (c) => { sBody += c; });
+  oReq.on('end', () => {
+    const oBody = sBody ? JSON.parse(sBody) : null;
+    oFake.aCalls.push([oReq.method, oReq.url, oBody]);
+    const fJson = (n, o) => { oRes.writeHead(n, { 'Content-Type': 'application/json' }); oRes.end(JSON.stringify(o)); };
+    if (oReq.url === '/api/v1/info') return fJson(200, { version: '1.6.4.3' });
+    if (oReq.url === '/api/v1/dkktList') {
+      return fJson(200, { kkt: [{ kktSerial: '00106106023823', fnSerial: '9999999999999999', kktInn: '560905909002', kktRnm: '0000000001014825',
+        modelName: 'АТОЛ 30Ф', dkktVersion: '10.10.9.20', dkktPort: '4042', manufacturer: 'АТОЛ', shiftState: oFake.bShiftOpened ? 'Открыта' : 'Закрыта' }] });
+    }
+    if (oReq.url === '/api/v1/instances/info') {
+      if (!oFake.aInstances.length) { oRes.writeHead(204); return oRes.end(); }
+      return fJson(200, { instances: oFake.aInstances });
+    }
+    if (oReq.method === 'POST' && oReq.url === '/api/v1/tspiot') {
+      oFake.aInstances.push({ ...oBody, serviceState: 'Работает' });
+      return fJson(201, { ...oBody, serviceState: 'Работает' });
+    }
+    if (oReq.method === 'PUT' && oReq.url === '/api/v1/tspiot') {
+      oFake.bRegistered = true;
+      return fJson(201, { tspiotId: 'test-tspiot-id' });
+    }
+    if (oReq.url.startsWith('/api/v1/instances/info/')) {
+      return fJson(200, { state: oFake.bRegistered ? 'Зарегистрирован' : 'Не зарегистрирован', clientPort: 51401,
+        licenses: [{ isActive: true, activeTill: '2027-01-03 23:59:59' }],
+        regData: oFake.bRegistered ? { tspiotId: 'test-tspiot-id', kktSerial: '00106106023823' } : {} });
+    }
+    if (oReq.url.startsWith('/api/v1/status/')) {
+      return fJson(200, { esp: { code: 0, error: '' }, gismt: { code: 1, error: 'Ошибка регистрации в ГИС МТ' },
+        lm: { code: 1, error: 'ЛМ ЧЗ не найден' }, controlModule: { code: 4, status: 'ЕСМ в процессе регистрации в ГИС МТ' } });
+    }
+    if (oReq.url.startsWith('/api/v1/settings/lm/')) {
+      if (oReq.method === 'PUT') return fJson(200, {});
+      return fJson(200, { address: '127.0.0.1', port: 50063, login: 'admin', password: 'admin' });
+    }
+    fJson(400, { error: { code: 1001, text: 'Некорректное тело запроса' } });
+  });
+});
+
+let esm;
+before(async () => {
+  await new Promise((f) => oServer.listen(0, '127.0.0.1', f));
+  process.env.KKT_AGENT_ESM_URL = `http://127.0.0.1:${oServer.address().port}`;
+  esm = await import('../src/esm.js');
+});
+after(() => oServer.close());
+
+test('ЕСМ: ККТ по заводскому номеру, без экземпляра — не зарегистрирован', async () => {
+  const oState = await esm.pEsmState('106106023823');
+  assert.equal(oState.available, true);
+  assert.equal(oState.kkt.serial, '00106106023823', 'ведущие нули номера не мешают');
+  assert.equal(oState.kkt.shiftOpened, false);
+  assert.equal(oState.instance, null);
+  assert.equal((await esm.pEsmState('123')).kkt, null, 'чужая ККТ — не найдена');
+});
+
+test('ЕСМ: регистрация — только при открытой смене; экземпляр создаётся, затем регистрируется', async () => {
+  await assert.rejects(esm.pEsmRegister('00106106023823'), /Смена на ККТ закрыта/);
+  oFake.bShiftOpened = true;
+  oFake.aCalls = [];
+  const { tspiotId, state: oState } = await esm.pEsmRegister('00106106023823');
+  assert.equal(tspiotId, 'test-tspiot-id');
+  const oPost = oFake.aCalls.find(([m, u]) => m === 'POST' && u === '/api/v1/tspiot');
+  assert.deepEqual(oPost[2], { id: '00106106023823', port: 50401, softPort: 51401, dkktPort: 4042 });
+  const oPut = oFake.aCalls.find(([m, u]) => m === 'PUT' && u === '/api/v1/tspiot');
+  assert.deepEqual(oPut[2], { id: '00106106023823', kktSerial: '00106106023823', fnSerial: '9999999999999999', kktInn: '560905909002' });
+  assert.equal(oState.instance.registered, true);
+  assert.equal(oState.instance.license.till, '2027-01-03 23:59:59');
+  assert.equal(oState.status.gismt.ok, false);
+  assert.equal(oState.status.esp.ok, true);
+  assert.equal(oState.piotUrl, 'https://localhost:51401');
+  assert.deepEqual(oState.lm, { address: '127.0.0.1', port: 50063, login: 'admin' }, 'пароль ЛМ ЧЗ наружу не отдаётся');
+  // Повторная регистрация — без второго экземпляра.
+  oFake.aCalls = [];
+  await esm.pEsmRegister('00106106023823');
+  assert.equal(oFake.aCalls.filter(([m, u]) => m === 'POST' && u === '/api/v1/tspiot').length, 0);
+});
+
+test('ЕСМ: учётка ЛМ ЧЗ — адрес контроллера сохраняется, без логина и пароля — отказ', async () => {
+  await assert.rejects(esm.pEsmSetLm('00106106023823', { login: 'a' }), /логин и пароль/);
+  oFake.aCalls = [];
+  await esm.pEsmSetLm('00106106023823', { login: 'user', password: 'secret' });
+  const oPut = oFake.aCalls.find(([m, u]) => m === 'PUT' && u.startsWith('/api/v1/settings/lm/'));
+  assert.deepEqual(oPut[2], { address: '127.0.0.1', port: 50063, login: 'user', password: 'secret' });
+});
+
+test('ЕСМ не отвечает — состояние с причиной, а не исключение', async () => {
+  const sWas = process.env.KKT_AGENT_ESM_URL;
+  // Модуль берёт адрес при загрузке — отдельная копия модуля с мёртвым адресом.
+  process.env.KKT_AGENT_ESM_URL = 'http://127.0.0.1:9';
+  const esmDead = await import('../src/esm.js?dead');
+  process.env.KKT_AGENT_ESM_URL = sWas;
+  const oState = await esmDead.pEsmState('');
+  assert.equal(oState.available, false);
+  assert.match(oState.error, /ЕСМ не отвечает/);
+});

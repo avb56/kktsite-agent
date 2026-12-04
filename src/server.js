@@ -29,6 +29,9 @@
 // модуля — как есть, с его HTTP-кодом; GET|PUT|POST /api/v2/agentPiot — адрес
 // модуля, «Проверить связь» и подтверждение нового сертификата. Свои ошибки
 // (нет связи, сертификат сменился) — 502 в формате ошибок агента.
+// ЕСМ (esm.js): GET /api/v2/agentEsm?deviceID= — состояние ТС ПИоТ для ККТ;
+// POST {action: 'openShift', operator} | {action: 'register'} |
+// {action: 'lm', login, password} — настройка «под ключ».
 //
 // Страница настроек — GET / (файлы в src/ui), на тех же запросах. Авторизация
 // у неё та же, что у API: браузер спросит логин и пароль, если учётки заведены.
@@ -54,6 +57,7 @@ import { bSamePort } from './serial-id.js';
 import { oSocksStatus } from './socks.js';
 import { oGetSettings, oPutSettings } from './settings.js';
 import { oPiotStatus, oPutPiot, oTrustPiot, pPiotCheck, pPiotForward, PiotError, sPiotTarget } from './piot.js';
+import { EsmError, pEsmRegister, pEsmSetLm, pEsmState } from './esm.js';
 
 /** Адрес модуля ПИоТ для журнала: какой модуль ответил (тест 25.11.2026) — без логина и пароля. */
 function sPiotLogTarget() {
@@ -95,6 +99,35 @@ const O_OPERATIONS = {
   queryIsmExchangeStatus: 'ismExchangeStatus',
   queryLicenses: 'getLicenses',
 };
+
+/** Заводской номер подключённой ККТ ('' — не подключена или не ответила). */
+async function pDeviceSerial(oDevice) {
+  if (!oDevice.oHandle) return '';
+  try {
+    const oInfo = await oDevice.pOperation({ type: 'getDeviceInfo' });
+    return String(oInfo?.deviceInfo?.serial ?? oInfo?.serial ?? '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Задание в очередь ККТ, как от кассы, и дождаться результата (до nTimeoutMs).
+ * Ошибка задания — AgentError с текстом драйвера.
+ */
+async function pRunQueued(oDevice, aTasks, nTimeoutMs = 120e3) {
+  const sUuid = `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  oDevice.oAddRequest(sUuid, aTasks);
+  const nUntil = Date.now() + nTimeoutMs;
+  for (;;) {
+    const aResults = oDevice.oGetRequest(sUuid).results;
+    const oFailed = aResults.find((o) => o.status === 'error' || o.status === 'canceled');
+    if (oFailed) throw new AgentError(409, oFailed.error?.description || 'ККТ не выполнила задание');
+    if (aResults.every((o) => o.status === 'ready')) return aResults.map((o) => o.result);
+    if (Date.now() > nUntil) throw new AgentError(504, 'ККТ не ответила вовремя — проверьте состояние смены и повторите');
+    await new Promise((f) => setTimeout(f, 300));
+  }
+}
 
 /** Дата-время с часовым поясом ПК, как в serverInfo Web Requests. */
 function sLocalDateTime(oDate = new Date()) {
@@ -371,6 +404,42 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
         if (oBody.action === 'check') return fSend(oRes, 200, await pPiotCheck({ fLog }));
         if (oBody.action === 'trust') return fSend(oRes, 200, oTrustPiot(oBody));
         throw new AgentError(400, "action: 'check' — проверить связь, 'trust' (с fingerprint) — доверять новому сертификату");
+      }
+    }
+
+    // ЕСМ «под ключ» для ККТ deviceID: смена, регистрация ТС ПИоТ, ЛМ ЧЗ.
+    if (sPath === '/api/v2/agentEsm') {
+      const oDevice = oRegistry.oGet(sDeviceId);
+      const sSerial = await pDeviceSerial(oDevice);
+      const pState = async () => ({ ...await pEsmState(sSerial), deviceSerial: sSerial, piotTarget: sPiotTarget() });
+      if (sMethod === 'GET') return fSend(oRes, 200, await pState());
+      if (sMethod === 'POST') {
+        const oBody = await pReadJson(oReq);
+        try {
+          if (oBody.action === 'openShift') {
+            const sName = String(oBody.operator ?? '').trim();
+            if (!sName) throw new AgentError(400, 'Укажите кассира: его имя войдёт в отчёт об открытии смены');
+            await pRunQueued(oDevice, [{ type: 'openShift', operator: { name: sName.slice(0, 64) } }]);
+            fLog(`ЕСМ: ККТ [${oDevice.id}] — смена открыта (кассир ${sName})`);
+            return fSend(oRes, 200, await pState());
+          }
+          if (oBody.action === 'register') {
+            const { tspiotId, state: oState } = await pEsmRegister(sSerial);
+            fLog(`ЕСМ: ККТ [${oDevice.id}] — ТС ПИоТ зарегистрирован${tspiotId ? `, ${tspiotId}` : ''}`);
+            // Модуль этой ККТ — на своём порту (вторая ККТ — 51402 и т. д.): если
+            // адрес модуля не задавали руками, ставим его.
+            if (oState.piotUrl && !oPiotStatus().url && oState.piotUrl !== sPiotTarget()) oPutPiot({ url: oState.piotUrl });
+            return fSend(oRes, 200, await pState());
+          }
+          if (oBody.action === 'lm') {
+            await pEsmSetLm(sSerial, oBody);
+            return fSend(oRes, 200, await pState());
+          }
+        } catch (oError) {
+          if (oError instanceof EsmError) throw new AgentError(409, oError.message);
+          throw oError;
+        }
+        throw new AgentError(400, "action: 'openShift' (с operator), 'register' или 'lm' (с login и password)");
       }
     }
 

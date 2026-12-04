@@ -28,7 +28,6 @@
 // Коды маркировки в журнал не пишем: только метод, путь, код ответа и время.
 
 import { request as httpRequest } from 'node:http';
-import { hostname } from 'node:os';
 import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
 import { AgentError } from './device.js';
 import { fWriteJson, vReadJson } from './store.js';
@@ -40,9 +39,15 @@ const N_PORT = 51401;
 const N_TIMEOUT_MS = 30000;
 const N_MAX_ANSWER = 4 * 1024 * 1024;
 
-/** Адрес модуля по умолчанию: имя этого компьютера — на него и выписан сертификат. */
+/**
+ * Адрес модуля по умолчанию — этот компьютер по имени localhost. ЕСМ АО «ЕСП»
+ * выписывает сертификат на localhost, 127.0.0.1 и адреса ПК, но не на его имя
+ * (стенд 04.12.2026, ЕСМ 1.6.4.3): по localhost сертификату доверяет система,
+ * когда корневой сертификат ЕСМ в ней установлен. Раньше было имя ПК — тогда
+ * доверие держалось только на запомненном отпечатке.
+ */
 export function sDefaultPiotUrl() {
-  return `https://${hostname().toLowerCase()}:${N_PORT}`;
+  return `https://localhost:${N_PORT}`;
 }
 
 let oState = null; // { url, fingerprint } — piot.json
@@ -88,7 +93,7 @@ export function oPutPiot({ url } = {}) {
     }
     if (oUrl.protocol !== 'https:' && oUrl.protocol !== 'http:') throw new AgentError(400, 'Адрес модуля — http:// или https://');
     if (oUrl.username || oUrl.password) throw new AgentError(400, 'Логин и пароль в адресе модуля не нужны');
-    if (oUrl.pathname !== '/' || oUrl.search || oUrl.hash) throw new AgentError(400, 'Только схема, имя компьютера и порт — без пути: https://имя-компьютера:51401');
+    if (oUrl.pathname !== '/' || oUrl.search || oUrl.hash) throw new AgentError(400, 'Только схема, имя компьютера и порт — без пути: https://localhost:51401');
   }
   const oPrev = oLoad();
   const bSameTarget = (sUrl || sDefaultPiotUrl()) === sPiotTarget();

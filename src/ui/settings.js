@@ -350,6 +350,7 @@ async function pDeleteUser(sName, bLast) {
 
 async function pRefreshDevices() {
   aDevices = await pApi('GET', 'devices');
+  fEsmFillDevices();
   // Сколько заданий ждёт — только у подключённых: у остальных очередь стоит.
   await Promise.all(aDevices.filter((o) => o.isActive).map(async (oDevice) => {
     try {
@@ -1336,6 +1337,106 @@ async function pSaveSettings(oEvent) {
 
 // ——— вкладки ———
 
+// ——— ЕСМ АО «ЕСП»: смена, регистрация ТС ПИоТ, ЛМ ЧЗ (сервер — esm.js) ———
+
+const fEsmDeviceId = () => $('esm-device').value;
+let sEsmPiotUrl = ''; // адрес модуля этой ККТ, если сервер кассы ходит не на него
+
+let sEsmDevicesSeen = '';
+function fEsmFillDevices() {
+  // Список ККТ обновляется каждые 3 с — пересобираем, только если он сменился:
+  // иначе раскрытый список закрывался бы сам.
+  const sSeen = JSON.stringify(aDevices.map((o) => [o.id, o.name, o.isActive, o.isDefault]));
+  if (sSeen === sEsmDevicesSeen) return;
+  sEsmDevicesSeen = sSeen;
+  const sWas = $('esm-device').value;
+  const aOptions = aDevices.map((o) => new Option(`${o.name} (#${o.id})${o.isActive ? '' : ' — не подключена'}`, o.id));
+  $('esm-device').replaceChildren(...aOptions);
+  const oDefault = aDevices.find((o) => o.isDefault) ?? aDevices[0];
+  $('esm-device').value = aDevices.some((o) => o.id === sWas) ? sWas : oDefault?.id ?? '';
+}
+
+const sEsmMark = (oCheck) => (!oCheck ? '—' : oCheck.ok ? `в порядке${oCheck.text ? ` (${oCheck.text})` : ''}` : oCheck.text || 'ошибка');
+
+function fRenderEsm(oState) {
+  const aRows = [];
+  let sState;
+  let bError = false;
+  if (!oState.available) {
+    sState = oState.error;
+    bError = true;
+  } else if (!oState.kkt) {
+    sState = oState.deviceSerial
+      ? `ЕСМ ${oState.version} не видит эту ККТ (видит: ${oState.kkts.join(', ') || 'ни одной'}). Проверьте, что драйвер ККТ установлен из дистрибутива ЕСМ и его служба запущена.`
+      : 'ККТ не подключена к серверу кассы: подключите её на вкладке «ККТ».';
+    bError = true;
+  } else {
+    const oKkt = oState.kkt;
+    const oInst = oState.instance;
+    sState = !oInst || !oInst.registered ? `ЕСМ ${oState.version} видит ККТ — ТС ПИоТ ещё не зарегистрирован`
+      : `ТС ПИоТ зарегистрирован${oInst.state && !/^зарегистрирован$/i.test(oInst.state) ? ` — ${oInst.state}` : ''}`;
+    aRows.push(['ККТ', `${oKkt.model}, ЗН ${oKkt.serial}, РНМ ${oKkt.rnm}`], ['ФН', oKkt.fn], ['ИНН', oKkt.inn],
+      ['Драйвер', oKkt.driver], ['Смена', oKkt.shiftState || '—']);
+    if (oInst) {
+      aRows.push(['Лицензия ЕСМ', oInst.license ? `${oInst.license.active ? 'активна' : 'не активна'}${oInst.license.till ? ` до ${oInst.license.till.slice(0, 10).split('-').reverse().join('.')}` : ''}` : '—']);
+      if (oState.status?.error) aRows.push(['Состояние', oState.status.error]);
+      else if (oState.status) {
+        aRows.push(['ЕСМ', sEsmMark(oState.status.esm)], ['Серверы АО «ЕСП»', sEsmMark(oState.status.esp)],
+          ['ГИС МТ', sEsmMark(oState.status.gismt)], ['ЛМ ЧЗ', sEsmMark(oState.status.lm)]);
+      }
+      aRows.push(['Адрес модуля', oState.piotUrl + (oState.piotTarget === oState.piotUrl ? '' : ` (сейчас сервер кассы ходит на ${oState.piotTarget})`)]);
+      if (oInst.tspiotId) aRows.push(['Идентификатор ТС ПИоТ', oInst.tspiotId]);
+    }
+  }
+  $('esm-state').textContent = sState;
+  $('esm-state').className = bError ? 'state error' : 'state';
+  $('esm-info').replaceChildren(...aRows.flatMap(([sLabel, sValue]) => {
+    const oDt = document.createElement('dt');
+    const oDd = document.createElement('dd');
+    oDt.textContent = sLabel;
+    oDd.textContent = sValue;
+    return [oDt, oDd];
+  }));
+  const bKkt = Boolean(oState.available && oState.kkt);
+  const bShiftClosed = bKkt && !oState.kkt.shiftOpened;
+  $('esm-shift-form').hidden = !bShiftClosed;
+  $('esm-shift-hint').hidden = !bShiftClosed;
+  $('esm-register-row').hidden = !bKkt || bShiftClosed || Boolean(oState.instance?.registered);
+  $('esm-lm-form').hidden = !oState.instance;
+  // Проверка кодов идёт не на этот ЕСМ — предложить направить её сюда.
+  sEsmPiotUrl = oState.instance && oState.piotUrl !== oState.piotTarget ? oState.piotUrl : '';
+  $('esm-piot-row').hidden = !sEsmPiotUrl;
+  $('esm-lm-hint').hidden = !oState.instance;
+  if (oState.lm && document.activeElement !== $('esm-lm-login')) $('esm-lm-login').value = oState.lm.login || '';
+}
+
+async function pLoadEsm(oButton) {
+  if (!fEsmDeviceId()) {
+    fRenderEsm({ available: false, error: 'На сервере кассы нет ККТ: добавьте её на вкладке «ККТ».' });
+    return;
+  }
+  if (oButton) fButtonBusy(oButton, true);
+  try {
+    fRenderEsm(await pApi('GET', `agentEsm?deviceID=${encodeURIComponent(fEsmDeviceId())}`));
+  } catch (oError) {
+    fRenderEsm({ available: false, error: oError.message });
+  } finally {
+    if (oButton) fButtonBusy(oButton, false);
+  }
+}
+
+async function pEsmAction(oButton, oBody, sDone) {
+  fButtonBusy(oButton, true);
+  try {
+    fRenderEsm(await pApi('POST', `agentEsm?deviceID=${encodeURIComponent(fEsmDeviceId())}`, oBody));
+    oNotify.success(sDone);
+  } catch (oError) {
+    oNotify.error(oError.message);
+  } finally {
+    fButtonBusy(oButton, false);
+  }
+}
+
 const A_TABS = ['access', 'kkt', 'connect', 'piot', 'update', 'settings'];
 
 /** Показать вкладку; она же — в адресе (#connect), чтобы перезагрузка и ссылка открывали её. */
@@ -1478,6 +1579,34 @@ async function pStart() {
   $('piot-form').addEventListener('submit', pSavePiot);
   $('piot-check').addEventListener('click', (oEvent) => pCheckPiot(oEvent.currentTarget));
   $('piot-trust').addEventListener('click', (oEvent) => pTrustPiot(oEvent.currentTarget));
+  $('esm-device').addEventListener('change', () => pLoadEsm());
+  $('esm-refresh').addEventListener('click', (oEvent) => pLoadEsm(oEvent.currentTarget));
+  $('esm-shift-form').addEventListener('submit', (oEvent) => {
+    oEvent.preventDefault();
+    pEsmAction(oEvent.submitter ?? oEvent.currentTarget.querySelector('button'), { action: 'openShift', operator: $('esm-operator').value.trim() }, 'Смена открыта');
+  });
+  $('esm-register').addEventListener('click', (oEvent) => pEsmAction(oEvent.currentTarget, { action: 'register' }, 'ТС ПИоТ зарегистрирован'));
+  $('esm-use-piot').addEventListener('click', async (oEvent) => {
+    const oButton = oEvent.currentTarget;
+    fButtonBusy(oButton, true);
+    try {
+      // Адрес по умолчанию храним пустым: так он следует за умолчанием агента.
+      const oPiot = await pApi('GET', 'agentPiot');
+      fRenderPiot(await pApi('PUT', 'agentPiot', { url: sEsmPiotUrl === oPiot.defaultUrl ? '' : sEsmPiotUrl }));
+      oNotify.success(`Коды проверяются через ${sEsmPiotUrl}`);
+      await pLoadEsm();
+    } catch (oError) {
+      oNotify.error(oError.message);
+    } finally {
+      fButtonBusy(oButton, false);
+    }
+  });
+  $('esm-lm-form').addEventListener('submit', (oEvent) => {
+    oEvent.preventDefault();
+    pEsmAction(oEvent.submitter ?? oEvent.currentTarget.querySelector('button'),
+      { action: 'lm', login: $('esm-lm-login').value.trim(), password: $('esm-lm-password').value }, 'Учётная запись ЛМ ЧЗ сохранена');
+    $('esm-lm-password').value = '';
+  });
   $('notify').addEventListener('mouseenter', fNotifyPause);
   $('notify').addEventListener('mouseleave', () => { if (aNotifyQueue.length) fNotifyResume(); });
   $('restart-button').addEventListener('click', (oEvent) => pRestart(oEvent.currentTarget));
@@ -1493,6 +1622,7 @@ async function pStart() {
       return;
     }
     await Promise.all([pRefreshDevices(), pLoadSettings(), pLoadHttps(), pLoadUpdate(), pLoadUsers(), pLoadPiot()]);
+    pLoadEsm();
   } catch (oError) {
     oNotify.error(oError.message);
   }
