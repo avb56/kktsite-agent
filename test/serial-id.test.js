@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { sStablePort, bSamePort } from '../src/serial-id.js';
 
-test('порт по устройству: /dev/ttyACM2 → ссылка by-id, без ссылки — как есть', (t) => {
+// Порт по устройству — только Linux (/dev/serial/by-id); символические ссылки
+// во временной папке на Windows разрешаются иначе (CI windows-latest, 02.12.2026).
+test('порт по устройству: /dev/ttyACM2 → ссылка by-id, без ссылки — как есть', { skip: process.platform !== 'linux' && 'только Linux' }, (t) => {
   const sRoot = mkdtempSync(join(tmpdir(), 'serial-id-'));
   t.after(() => rmSync(sRoot, { recursive: true, force: true }));
   const sDev = join(sRoot, 'dev') + '/';
