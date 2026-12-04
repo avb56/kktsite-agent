@@ -799,3 +799,23 @@ test('ЕСМ: смена — у самой ККТ; истекла — перео
   assert.equal(oTwice.nStatus, 409);
   assert.match(oTwice.oBody.error.description, /Смена открыта/);
 });
+
+test('установка ТС ПИоТ: загрузка архива и запуск — только со страницы агента, не с чужого сайта', async () => {
+  const oZip = Buffer.from('не zip');
+  const fPut = (oHeaders) => fetch(`${sBase}/agentPiotPack?name=esmpack_windows_1.zip`, { method: 'PUT', body: oZip, headers: oHeaders });
+  assert.equal((await fPut({ Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await fPut({ 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  const oPost = await pCall('POST', '/agentPiotInstall', { action: 'install', pack: '/x.zip' }, { Origin: 'https://app.kktsite.ru' });
+  assert.equal(oPost.nStatus, 403);
+  // Со своей страницы — до разбора архива доходит.
+  const oOwn = await fPut({ Origin: sBase.replace('/api/v2', ''), 'Sec-Fetch-Site': 'same-origin' });
+  assert.equal(oOwn.status, 409);
+  assert.match((await oOwn.json()).error.description, /не zip-архив/);
+  // Сервер не под службой — устанавливать некому перезапуститься.
+  const oNoService = await pCall('POST', '/agentPiotInstall', { action: 'install', pack: '/x.zip' });
+  assert.equal(oNoService.nStatus, 409);
+  assert.match(oNoService.oBody.error.description, /не службой/);
+  const oState = await pCall('GET', '/agentPiotInstall');
+  assert.equal(oState.nStatus, 200);
+  assert.ok(Array.isArray(oState.oBody.packs));
+});

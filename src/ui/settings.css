@@ -94,6 +94,18 @@ dl.cert dd { margin: 0; overflow-wrap: anywhere; }
 #piot-url { width: 22em; max-width: 100%; }
 #piot-result .state, #esm-state { margin-left: 0; }
 #esm-register-row, #esm-piot-row { margin-left: 0; }
+/* Установка ТС ПИоТ: шаги плана, журнал. */
+#pinst-state, #pinst-run-row { margin-left: 0; }
+#pinst-pack { max-width: 100%; }
+ul.steps { list-style: none; padding: 0; margin: 8px 0; font-size: 14px; }
+ul.steps li { margin: 4px 0; }
+ul.steps .mark { display: inline-block; width: 1.4em; color: var(--muted); }
+ul.steps .install .mark { color: var(--accent); }
+ul.steps .done .mark { color: var(--ok); }
+ul.steps .failed .mark, ul.steps .failed .note { color: var(--err); }
+ul.steps .note { color: var(--muted); }
+pre.log { max-height: 320px; overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
+#pinst-command { overflow-wrap: anywhere; }
 details ul { padding-left: 20px; }
 details li { margin: 6px 0; }
 button:disabled { opacity: .55; cursor: default; }

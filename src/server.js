@@ -59,6 +59,7 @@ import { oSocksStatus } from './socks.js';
 import { oGetSettings, oPutSettings } from './settings.js';
 import { oPiotStatus, oPutPiot, oTrustPiot, pPiotCheck, pPiotForward, PiotError, sPiotTarget } from './piot.js';
 import { EsmError, pEsmRegister, pEsmSetLm, pEsmState } from './esm.js';
+import { pInstallState, PiotInstallError, pSavePack, pStartJob } from './piot-install.js';
 
 /** Адрес модуля ПИоТ для журнала: какой модуль ответил (тест 25.11.2026) — без логина и пароля. */
 function sPiotLogTarget() {
@@ -161,6 +162,21 @@ function fCors(oReq, oRes) {
   }
 }
 
+// Запрос со страницы самого агента, а не с чужого сайта в браузере кассира:
+// CORS агента пускает любые сайты (касса, как у Web Requests), а установка
+// ТС ПИоТ запускает программы с правами системы. Без Origin (curl) — можно.
+function bSameOrigin(oReq) {
+  const sSite = oReq.headers['sec-fetch-site'];
+  if (sSite && sSite !== 'same-origin' && sSite !== 'none') return false;
+  const sOrigin = oReq.headers.origin;
+  if (!sOrigin) return true;
+  try {
+    return new URL(sOrigin).host === oReq.headers.host;
+  } catch {
+    return false;
+  }
+}
+
 function fSend(oRes, nStatus, vBody) {
   const sBody = vBody === undefined ? '' : JSON.stringify(vBody);
   oRes.writeHead(nStatus, sBody ? { 'Content-Type': 'application/json; charset=utf-8' } : {});
@@ -253,7 +269,8 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
         driverMissing: Boolean(oDriver.missing),
         driverWarning: oDriver.warning || '',
         canRestart: Boolean(oRestart?.bCan),
-        stopped: Boolean(oRestart?.bStopped),
+        stopped: Boolean(oRestart?.bStopped) && !oRestart?.bInstalling,
+        piotInstalling: Boolean(oRestart?.bInstalling),
         shtrihDriverPath: oShtrihDriverInfo().path || '',
         shtrihDriverError: oShtrihDriverInfo().error || '',
         shtrihDriverArchError: oShtrihDriverInfo().archError || '',
@@ -354,6 +371,39 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
           throw new AgentError(404, oError.message);
         }
         return fSend(oRes, 200, { users: aUserNames() });
+      }
+    }
+
+    // Установка ТС ПИоТ из архива ЕСП (piot-install.js) — работает и в режиме
+    // установки (агент без драйверов): страница следит за ходом.
+    //   GET  ?pack=<путь> — найденные архивы, план, ход и журнал (Linux — команда);
+    //   POST { action: 'install', pack } — Windows: задание и перезапуск в режим установки;
+    //   PUT  agentPiotPack?name=<имя.zip> — архив со страницы (тело — сам файл).
+    if (sPath === '/api/v2/agentPiotInstall' || sPath === '/api/v2/agentPiotPack') {
+      const sDriverVersion = oDriverInfo().loaded ? String(oDriverInfo().version || '') : '';
+      try {
+        if (sPath === '/api/v2/agentPiotInstall' && sMethod === 'GET') {
+          return fSend(oRes, 200, await pInstallState({ sPack: oUrl.searchParams.get('pack') || '', sDriverVersion, bInstalling: Boolean(oRestart?.bInstalling) }));
+        }
+        if (!bSameOrigin(oReq)) throw new AgentError(403, 'Установка ТС ПИоТ — только со страницы сервера кассы');
+        if (sPath === '/api/v2/agentPiotPack' && sMethod === 'PUT') {
+          if (oRestart?.bInstalling) throw new AgentError(409, 'Идёт установка ТС ПИоТ — дождитесь окончания');
+          return fSend(oRes, 200, await pSavePack(oReq, oUrl.searchParams.get('name') || ''));
+        }
+        if (sPath === '/api/v2/agentPiotInstall' && sMethod === 'POST') {
+          const { action, pack } = await pReadJson(oReq);
+          if (action !== 'install') throw new AgentError(400, "action: 'install' (с pack — путь архива из списка)");
+          if (oRestart?.bInstalling) throw new AgentError(409, 'Установка ТС ПИоТ уже идёт');
+          if (!oRestart?.bCan) throw new AgentError(409, 'Сервер запущен не службой — установка ТС ПИоТ невозможна: после неё сервер должен перезапуститься');
+          const oJob = await pStartJob({ sPack: String(pack || ''), sDriverVersion });
+          fLog(`ТС ПИоТ: установка из ${oJob.pack} — перезапуск в режим установки`);
+          fSend(oRes, 200, { job: oJob });
+          setImmediate(() => oRestart.pRestart().catch((oError) => fLog(`Перезапуск: ${oError.message}`, 'warn')));
+          return undefined;
+        }
+      } catch (oError) {
+        if (oError instanceof PiotInstallError) throw new AgentError(409, oError.message);
+        throw oError;
       }
     }
 

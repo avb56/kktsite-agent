@@ -137,6 +137,38 @@
     </section>
 
     <section class="panel" data-pane="piot" role="tabpanel" aria-labelledby="tab-piot">
+      <h2>ЕСМ АО «ЕСП» — установка</h2>
+      <p class="muted">Скачайте архив ЕСМ в <a href="https://lk.ao-esp.ru/" target="_blank" rel="noopener">личном
+        кабинете АО «ЕСП»</a>: «Скачать ПО» → «Фискальный регистратор» → «АТОЛ» → «Своё решение» → ваша система.
+        Сервер кассы найдёт архив в «Загрузках» и установит драйвер ККТ АТОЛ, ЕСМ, контроллер ЛМ ЧЗ и локальный
+        модуль «Честного знака» (его — с сайта оператора). Пока — только для ККТ АТОЛ.</p>
+      <div class="inline-form">
+        <label>Архив
+          <select id="pinst-pack"></select>
+        </label>
+        <button type="button" id="pinst-refresh">Обновить</button>
+        <button type="button" id="pinst-upload">Загрузить архив…</button>
+        <input type="file" id="pinst-file" accept=".zip,application/zip" hidden>
+      </div>
+      <p class="state" id="pinst-state"></p>
+      <ul class="steps" id="pinst-plan"></ul>
+      <div class="actions" id="pinst-run-row" hidden>
+        <button type="button" class="primary" id="pinst-run">Установить</button>
+      </div>
+      <div id="pinst-command-row" hidden>
+        <p>На Linux установка требует прав администратора — выполните в терминале этого компьютера:</p>
+        <div class="copy-row">
+          <code id="pinst-command"></code>
+          <button type="button" id="pinst-copy">Скопировать</button>
+        </div>
+      </div>
+      <details id="pinst-log-box" hidden>
+        <summary>Журнал установки</summary>
+        <pre class="log" id="pinst-log"></pre>
+      </details>
+    </section>
+
+    <section class="panel" data-pane="piot" role="tabpanel" aria-labelledby="tab-piot">
       <h2>ЕСМ АО «ЕСП» — настройка</h2>
       <p class="muted">Если ТС ПИоТ — «Единый сервисный модуль» АО «ЕСП», сервер кассы настроит его сам: откроет
         смену на ККТ, зарегистрирует ТС ПИоТ и покажет его состояние. Программы «Тест драйвера» и ЕСМ открывать не

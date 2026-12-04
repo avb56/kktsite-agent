@@ -31,6 +31,7 @@ import { Registry } from './registry.js';
 import { oCreateAgentServer } from './server.js';
 import { pInstallCommand, pUninstallCommand } from './installer.js';
 import { pServiceCommand } from './service.js';
+import { oPendingJob, pPiotInstallCommand, pRunJob } from './piot-install.js';
 import { oGetSettings, pLoadDebugMin } from './settings.js';
 import { fConfigureCore, oPolicyAccess } from './core.js';
 import { fConfigureRemoteLog, fRemoteLog } from './remote-log.js';
@@ -85,8 +86,14 @@ async function pServe() {
   const sHost = process.env.KKT_AGENT_HOST || '0.0.0.0';
 
   fLog(`kktsite-agent ${S_VERSION}, данные: ${sDataDir()}`);
-  const bStopped = bStoppedFlag();
-  if (bStopped) {
+  // Windows: установка ТС ПИоТ со страницы (piot-install.js) — агент
+  // перезапустился ради неё. Драйвер не загружаем: его установщик должен
+  // заменить библиотеку, которую иначе держал бы этот процесс.
+  const oPiotJob = process.platform === 'win32' ? oPendingJob() : null;
+  const bStopped = bStoppedFlag() || Boolean(oPiotJob);
+  if (oPiotJob) {
+    fLog('Установка ТС ПИоТ: драйверы и ККТ не открываю — по окончании сервер перезапустится сам');
+  } else if (bStopped) {
     fLog('Служба остановлена со страницы: драйверы и ККТ не открываю — запустить можно там же');
   } else {
     const oDriver = oLoadDriver(process.env.KKT_AGENT_DRIVER);
@@ -133,6 +140,7 @@ async function pServe() {
       || process.env.XPC_SERVICE_NAME === 'ru.kktsite.agent'
       || (process.platform === 'win32' && Boolean(oLayout)),
     bStopped,
+    bInstalling: Boolean(oPiotJob),
     async pRestart() {
       if (!await oRegistry.pWaitIdle()) fLog('Очередь не опустела за 10 минут — перезапускаюсь всё равно', 'warn');
       fStop('перезапуск со страницы');
@@ -170,6 +178,11 @@ async function pServe() {
     process.exit(0);
   };
   process.on('SIGINT', fStop);
+  if (oPiotJob) {
+    pRunJob(oPiotJob, { fLog: (sText, sLevel) => fLog(`ТС ПИоТ: ${sText}`, sLevel) })
+      .catch((oError) => fLog(`Установка ТС ПИоТ: ${oError.message}`, 'warn'))
+      .then(() => fStop('установка ТС ПИоТ завершена'));
+  }
   process.on('SIGTERM', fStop);
 
   await oHttps.pRestore();
@@ -192,8 +205,9 @@ async function pMain([sCommand, ...aArgs]) {
   else if (sCommand === 'uninstall') console.log(await pUninstallCommand(aArgs));
   else if (sCommand === 'users') fUsersCommand(aArgs);
   else if (sCommand === 'service') console.log(await pServiceCommand(aArgs));
+  else if (sCommand === 'piot-install') console.log(await pPiotInstallCommand(aArgs));
   else if (!sCommand) await pServe();
-  else throw new Error(`Неизвестная команда: ${sCommand}. Запуск без аргументов — сервер; users … — учётные записи; service … — автозапуск`);
+  else throw new Error(`Неизвестная команда: ${sCommand}. Запуск без аргументов — сервер; users … — учётные записи; service … — автозапуск; piot-install — установка ТС ПИоТ (Linux)`);
 }
 
 pMain(process.argv.slice(2)).catch((oError) => {

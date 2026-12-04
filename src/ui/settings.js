@@ -207,7 +207,9 @@ async function pLoadServerInfo() {
     oAlerts.append(oDiv);
     return oDiv;
   };
-  if (oInfo.stopped) {
+  if (oInfo.piotInstalling) {
+    fAlert('warn', 'Идёт установка ТС ПИоТ: ККТ и драйверы не открыты, касса не печатает. По окончании сервер перезапустится сам — ход на вкладке «Маркировка».');
+  } else if (oInfo.stopped) {
     const oDiv = fAlert('err', 'Служба агента остановлена: ККТ и драйверы не открыты, касса не печатает. ');
     const oButton = document.createElement('button');
     oButton.type = 'button';
@@ -1459,6 +1461,181 @@ async function pEsmAction(oButton, oBody, sDone) {
   }
 }
 
+// ——— установка ТС ПИоТ (ЕСМ) из архива ЕСП ———
+
+let oPinst = null; // последнее состояние agentPiotInstall
+let nPinstTimer = 0;
+let bPinstWasRunning = false;
+const O_PINST_MARK = { install: '+', skip: '✓', running: '…', done: '✓', failed: '✗' };
+const bPinstBusy = (o) => Boolean(o?.installing || ['pending', 'running'].includes(o?.job?.state));
+const sPinstTime = (s) => (s ? new Date(s).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }) : '');
+
+function fRenderPinst(o) {
+  oPinst = o;
+  const bBusy = bPinstBusy(o);
+  const oSelect = $('pinst-pack');
+  oSelect.replaceChildren(...(o.packs.length ? o.packs : [{ path: '', name: 'архив не найден' }]).map((oPack) => {
+    const oOption = document.createElement('option');
+    oOption.value = oPack.path;
+    oOption.textContent = oPack.path
+      ? `${oPack.name}${oPack.vendorName ? ` — ${oPack.vendorName}` : ''}${oPack.error ? ' (не подходит)' : ''}`
+      : oPack.name;
+    oOption.selected = oPack.path === o.pack?.path;
+    return oOption;
+  }));
+  oSelect.disabled = bBusy || !o.packs.length;
+  $('pinst-upload').disabled = bBusy;
+
+  // Шаги: идёт или прошла установка этого архива — с её отметками.
+  const oJob = o.job;
+  const bLeft = o.plan.some((oStep) => oStep.action === 'install');
+  const bJobPlan = Boolean(oJob) && (bBusy || (Boolean(o.pack) && oJob.pack === o.pack.path
+    && (oJob.state === 'failed' || (oJob.state === 'done' && !bLeft))));
+  const aPlan = bJobPlan ? oJob.plan : o.plan;
+  let sState = '';
+  let bError = false;
+  if (o.error) {
+    sState = o.error;
+    bError = true;
+  } else if (bBusy) {
+    sState = o.platform === 'windows'
+      ? 'Идёт установка ТС ПИоТ: ККТ отключены, касса не печатает. Установщики работают без окон; по окончании сервер кассы перезапустится сам.'
+      : 'Идёт установка ТС ПИоТ — следите за ходом здесь или в терминале.';
+  } else if (bJobPlan && oJob.state === 'failed') {
+    sState = `Установка ${sPinstTime(oJob.finishedAt)} не завершена: ${oJob.error}`;
+    bError = true;
+  } else if (bJobPlan && oJob.state === 'done') {
+    sState = `ТС ПИоТ установлен ${sPinstTime(oJob.finishedAt)}${oJob.warnings?.length ? `. Замечания: ${oJob.warnings.join('; ')}` : ''}. Дальше — блок «ЕСМ АО «ЕСП» — настройка».`;
+  } else if (!o.pack) {
+    sState = 'Архив ЕСМ (esmpack_….zip) не найден в «Загрузках». Скачайте его в кабинете АО «ЕСП» и нажмите «Обновить» — или загрузите кнопкой «Загрузить архив…».';
+    bError = true;
+  } else if (o.pack.error) {
+    sState = o.pack.error;
+    bError = true;
+  } else if (!bLeft) {
+    sState = `Всё из архива ${o.pack.name} уже установлено. Дальше — блок «ЕСМ АО «ЕСП» — настройка».`;
+  } else {
+    sState = `Архив ${o.pack.name}, ЕСМ ${o.pack.version}. Будет установлено:`;
+  }
+  // Прошлая установка этого архива — итогом перед планом (ЛМ ЧЗ не встал, а
+  // остальное — да: план снова предложит ЛМ ЧЗ, а почему — видно здесь).
+  if (!bBusy && !bJobPlan && oJob && o.pack && oJob.pack === o.pack.path && ['done', 'failed'].includes(oJob.state)) {
+    const sResult = oJob.state === 'failed' ? `не завершена: ${oJob.error}`
+      : `завершена${oJob.warnings?.length ? ` с замечаниями: ${oJob.warnings.join('; ')}` : ''}`;
+    sState = `Установка ${sPinstTime(oJob.finishedAt)} ${sResult}. ${sState}`;
+  }
+  $('pinst-state').textContent = sState;
+  $('pinst-state').className = bError ? 'state error' : 'state';
+  $('pinst-plan').replaceChildren(...(aPlan || []).map((oStep) => {
+    const sStatus = bJobPlan && oStep.status ? oStep.status : oStep.action;
+    const oLi = document.createElement('li');
+    oLi.className = sStatus;
+    const oMark = document.createElement('span');
+    oMark.className = 'mark';
+    oMark.textContent = O_PINST_MARK[sStatus] || '';
+    const oNote = document.createElement('span');
+    oNote.className = 'note';
+    oNote.textContent = [oStep.note, oStep.error].filter(Boolean).map((s) => ` — ${s}`).join('');
+    oLi.append(oMark, `${oStep.title}${oStep.version ? ` ${oStep.version}` : ''}`, oNote);
+    return oLi;
+  }));
+  const bCanInstall = !bBusy && !o.error && Boolean(o.pack) && !o.pack.error && bLeft;
+  $('pinst-run-row').hidden = !(bCanInstall && o.platform === 'windows');
+  $('pinst-command-row').hidden = !(bCanInstall && o.platform === 'linux' && o.command);
+  $('pinst-command').textContent = o.command || '';
+  $('pinst-log-box').hidden = !o.log;
+  $('pinst-log').textContent = o.log || '';
+  if (bBusy || oJob?.state === 'failed') $('pinst-log-box').open = true;
+  if (bBusy) $('pinst-log').scrollTop = $('pinst-log').scrollHeight;
+}
+
+/** Перечитать состояние установки; пока она идёт — каждые 3 с, по окончании — страница заново. */
+async function pLoadPinst(oButton) {
+  clearTimeout(nPinstTimer);
+  if (oButton) fButtonBusy(oButton, true);
+  try {
+    const sPack = oPinst && !bPinstBusy(oPinst) ? $('pinst-pack').value : '';
+    const o = await pApi('GET', `agentPiotInstall${sPack ? `?pack=${encodeURIComponent(sPack)}` : ''}`);
+    // Установка закончилась (Windows — агент вернулся из режима установки,
+    // Linux — команда перезапустила службу): страницу целиком — драйвер новый.
+    if (bPinstWasRunning && !bPinstBusy(o)) {
+      location.reload();
+      return;
+    }
+    bPinstWasRunning = bPinstBusy(o);
+    fRenderPinst(o);
+  } catch (oError) {
+    // Пока сервер перезапускается — молча ждём.
+    if (!bPinstWasRunning) {
+      $('pinst-state').textContent = oError.message;
+      $('pinst-state').className = 'state error';
+    }
+  } finally {
+    if (oButton) fButtonBusy(oButton, false);
+  }
+  if (bPinstWasRunning) nPinstTimer = setTimeout(() => pLoadPinst(), 3000);
+}
+
+async function pPinstRun(oButton) {
+  if (!oPinst?.pack) return;
+  if (!await pConfirm('Установить ТС ПИоТ? Сервер кассы перезапустится в режим установки: ККТ будут отключены, '
+    + 'касса не сможет печатать несколько минут. Установщики работают без окон, по окончании сервер перезапустится сам.', 'Установить')) return;
+  fButtonBusy(oButton, true);
+  try {
+    await pApi('POST', 'agentPiotInstall', { action: 'install', pack: oPinst.pack.path });
+    oNotify.info('Установка ТС ПИоТ начинается — сервер кассы перезапускается');
+    bPinstWasRunning = true;
+    fRenderPinst({ ...oPinst, installing: true });
+    nPinstTimer = setTimeout(() => pLoadPinst(), 4000);
+  } catch (oError) {
+    oNotify.error(oError.message);
+  } finally {
+    fButtonBusy(oButton, false);
+  }
+}
+
+/** Загрузить архив со страницы (XHR — ради хода загрузки: архив до 600 МБ). */
+function pPinstUpload(oFile) {
+  return new Promise((fResolve, fReject) => {
+    const oXhr = new XMLHttpRequest();
+    oXhr.open('PUT', `${S_API}agentPiotPack?name=${encodeURIComponent(oFile.name)}`);
+    oXhr.setRequestHeader('Content-Type', 'application/zip');
+    oXhr.upload.onprogress = (oEvent) => {
+      if (oEvent.lengthComputable) $('pinst-state').textContent = `Загрузка ${oFile.name}: ${Math.floor((oEvent.loaded / oEvent.total) * 100)}%`;
+    };
+    oXhr.onload = () => {
+      let vData = null;
+      try { vData = JSON.parse(oXhr.responseText); } catch { /* не JSON */ }
+      if (oXhr.status >= 200 && oXhr.status < 300) fResolve(vData);
+      else fReject(new Error(vData?.error?.description || `Ошибка ${oXhr.status}`));
+    };
+    oXhr.onerror = () => fReject(new Error('Сервер кассы не отвечает'));
+    oXhr.send(oFile);
+  });
+}
+
+async function pPinstFile(oInput) {
+  const oFile = oInput.files[0];
+  oInput.value = '';
+  if (!oFile) return;
+  const oButton = $('pinst-upload');
+  fButtonBusy(oButton, true);
+  $('pinst-state').className = 'state';
+  try {
+    const { path } = await pPinstUpload(oFile);
+    oPinst = null;
+    const o = await pApi('GET', `agentPiotInstall?pack=${encodeURIComponent(path)}`);
+    fRenderPinst(o);
+    oNotify.success(`Архив ${oFile.name} загружен`);
+  } catch (oError) {
+    $('pinst-state').textContent = oError.message;
+    $('pinst-state').className = 'state error';
+    oNotify.error(oError.message);
+  } finally {
+    fButtonBusy(oButton, false);
+  }
+}
+
 const A_TABS = ['access', 'kkt', 'connect', 'piot', 'update', 'settings'];
 
 /** Показать вкладку; она же — в адресе (#connect), чтобы перезагрузка и ссылка открывали её. */
@@ -1629,6 +1806,12 @@ async function pStart() {
     pEsmAction(oEvent.submitter ?? oEvent.currentTarget.querySelector('button'),
       { action: 'lm', login: $('esm-lm-login').value.trim(), password: $('esm-lm-password').value }, 'Учётная запись ЛМ ЧЗ сохранена');
   });
+  $('pinst-refresh').addEventListener('click', (oEvent) => pLoadPinst(oEvent.currentTarget));
+  $('pinst-pack').addEventListener('change', () => pLoadPinst());
+  $('pinst-run').addEventListener('click', (oEvent) => pPinstRun(oEvent.currentTarget));
+  $('pinst-upload').addEventListener('click', () => $('pinst-file').click());
+  $('pinst-file').addEventListener('change', (oEvent) => pPinstFile(oEvent.currentTarget));
+  $('pinst-copy').addEventListener('click', () => pCopy($('pinst-command')));
   $('notify').addEventListener('mouseenter', fNotifyPause);
   $('notify').addEventListener('mouseleave', () => { if (aNotifyQueue.length) fNotifyResume(); });
   $('restart-button').addEventListener('click', (oEvent) => pRestart(oEvent.currentTarget));
@@ -1637,6 +1820,13 @@ async function pStart() {
   try {
     oMapping = await pApi('GET', 'utils/mapping');
     await pLoadServerInfo();
+    // Режим установки ТС ПИоТ: агент без драйверов и ККТ — только ход установки.
+    if (oServerInfo.piotInstalling) {
+      fShowTab('piot');
+      bPinstWasRunning = true;
+      await pLoadPinst();
+      return;
+    }
     // Остановленная служба отвечает только о себе, учётках и HTTPS.
     if (oServerInfo.stopped) {
       fShowTab('access');
@@ -1645,6 +1835,7 @@ async function pStart() {
     }
     await Promise.all([pRefreshDevices(), pLoadSettings(), pLoadHttps(), pLoadUpdate(), pLoadUsers(), pLoadPiot()]);
     pLoadEsm();
+    pLoadPinst();
   } catch (oError) {
     oNotify.error(oError.message);
   }

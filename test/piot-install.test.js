@@ -1,0 +1,290 @@
+// Установка ТС ПИоТ из архива ЕСП: читатель zip (src/unzip.js), разбор
+// архива (src/piot-pack.js), план и задание (src/piot-install.js). Сами
+// установщики не запускаются — их проверка на стенде и на ПК пользователя
+// (README, «Установка ТС ПИоТ»).
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { crc32, deflateRawSync } from 'node:zlib';
+
+const sTmp = mkdtempSync(join(tmpdir(), 'kkt-piot-install-'));
+process.env.KKT_AGENT_DATA = join(sTmp, 'data');
+after(() => rmSync(sTmp, { recursive: true, force: true }));
+
+const { aZipEntries, pExtractZip } = await import('../src/unzip.js');
+const pack = await import('../src/piot-pack.js');
+const inst = await import('../src/piot-install.js');
+
+/**
+ * zip из [{ name, data, utf8?, cp866?, deflate? }] — как пишут архиваторы
+ * Windows (имена в CP866 без флага) и ЕСП (UTF-8 с флагом 11).
+ */
+function oMakeZip(aFiles) {
+  const aLocal = [];
+  const aCentral = [];
+  let nOffset = 0;
+  for (const oFile of aFiles) {
+    const oData = Buffer.from(oFile.data ?? '');
+    const oBody = oFile.deflate ? deflateRawSync(oData) : oData;
+    const oName = oFile.cp866 ? oFile.cp866 : Buffer.from(oFile.name, 'utf8');
+    const nFlags = oFile.utf8 ? 0x800 : 0;
+    const nCrc = oFile.badCrc ? 1 : crc32(oData);
+    const oHead = Buffer.alloc(30);
+    oHead.writeUInt32LE(0x04034b50, 0);
+    oHead.writeUInt16LE(20, 4);
+    oHead.writeUInt16LE(nFlags, 6);
+    oHead.writeUInt16LE(oFile.deflate ? 8 : 0, 8);
+    oHead.writeUInt32LE(nCrc, 14);
+    oHead.writeUInt32LE(oBody.length, 18);
+    oHead.writeUInt32LE(oData.length, 22);
+    oHead.writeUInt16LE(oName.length, 26);
+    const oDir = Buffer.alloc(46);
+    oDir.writeUInt32LE(0x02014b50, 0);
+    oDir.writeUInt16LE(20, 4);
+    oDir.writeUInt16LE(20, 6);
+    oDir.writeUInt16LE(nFlags, 8);
+    oDir.writeUInt16LE(oFile.deflate ? 8 : 0, 10);
+    oDir.writeUInt32LE(nCrc, 16);
+    oDir.writeUInt32LE(oBody.length, 20);
+    oDir.writeUInt32LE(oData.length, 24);
+    oDir.writeUInt16LE(oName.length, 28);
+    oDir.writeUInt32LE(nOffset, 42);
+    aLocal.push(oHead, oName, oBody);
+    aCentral.push(oDir, oName);
+    nOffset += oHead.length + oName.length + oBody.length;
+  }
+  const oCentral = Buffer.concat(aCentral);
+  const oEnd = Buffer.alloc(22);
+  oEnd.writeUInt32LE(0x06054b50, 0);
+  oEnd.writeUInt16LE(aFiles.length, 8);
+  oEnd.writeUInt16LE(aFiles.length, 10);
+  oEnd.writeUInt32LE(oCentral.length, 12);
+  oEnd.writeUInt32LE(nOffset, 16);
+  return Buffer.concat([...aLocal, oCentral, oEnd]);
+}
+
+function sWriteZip(sName, aFiles) {
+  const sPath = join(sTmp, sName);
+  writeFileSync(sPath, oMakeZip(aFiles));
+  return sPath;
+}
+
+// Состав настоящих архивов кабинета ЕСП (01.12.2026).
+const A_WIN_ATOL = ['esm_1.6.4.3-windows-signed-setup.exe', 'esm-lm-controller_1.6.4.3-windows-setup.exe',
+  'МВсККТ/KKT10-10.10.9.20-windows64-setup-signed.exe', 'МВсККТ/KKT10-10.10.9.20-windows32-setup-signed.exe'];
+const A_WIN_VIKI = ['esm_1.6.4.3-windows-signed-setup.exe', 'esm-lm-controller_1.6.4.3-windows-setup.exe',
+  'МВсККТ/esm-csi-dkkt-installer-1.0.1-signed.exe'];
+const A_LIN_ATOL = ['esm_1.6.4.3_arm64.deb', 'esm_1.6.4.3_armhf.deb', 'esm-1.6.4.3-1.i686.rpm', 'esm_1.6.4.3_atol_ubuntu22.run',
+  'esm-lm-controller_1.6.4.3_amd64.deb', 'esm_1.6.4.3_amd64.deb', 'esm-lm-controller_1.6.4.3_i386.deb',
+  'esm-lm-controller_1.6.4.3_arm64.deb', 'esm_1.6.4.3_i386.deb', 'МВсККТ/10.10.9.20-rpm.zip', 'МВсККТ/10.10.9.20-deb.zip'];
+const A_LIN_POSCENTER = ['esm_1.6.4.3_amd64.deb', 'esm-lm-controller_1.6.4.3_amd64.deb', 'esm_1.6.4.3_poscenter_ubuntu22.run',
+  'МВсККТ/fr_drv_ng_linux_1.9.1-111.zip'];
+
+test('zip: имена UTF-8 и CP866, deflate и без сжатия, пустой файл — распаковываются как были', async () => {
+  const sZip = sWriteZip('names.zip', [
+    { name: 'МВсККТ/KKT10.exe', utf8: true, data: 'драйвер'.repeat(300), deflate: true },
+    { name: 'dos', cp866: Buffer.from([0x8c, 0x82, 0xe1, 0x8a, 0x8a, 0x92, 0x2f, 0x61, 0x2e, 0x74, 0x78, 0x74]), data: 'cp866' },
+    { name: 'empty.txt', data: '' },
+    { name: 'dir/', data: '' },
+  ]);
+  const aEntries = aZipEntries(sZip);
+  assert.deepEqual(aEntries.map((o) => o.sName), ['МВсККТ/KKT10.exe', 'МВсККТ/a.txt', 'empty.txt', 'dir/']);
+  assert.equal(aEntries[3].bDir, true);
+  const sOut = join(sTmp, 'names-out');
+  const aOut = await pExtractZip(sZip, sOut);
+  assert.equal(aOut.length, 3, 'каталоги не считаются');
+  assert.equal(readFileSync(join(sOut, 'МВсККТ', 'KKT10.exe'), 'utf8'), 'драйвер'.repeat(300));
+  assert.equal(readFileSync(join(sOut, 'МВсККТ', 'a.txt'), 'utf8'), 'cp866');
+  assert.equal(readFileSync(join(sOut, 'empty.txt'), 'utf8'), '');
+  // Только выбранные записи.
+  const sSome = join(sTmp, 'names-some');
+  assert.equal((await pExtractZip(sZip, sSome, (s) => s.endsWith('.exe'))).length, 1);
+  assert.equal(existsSync(join(sSome, 'empty.txt')), false);
+});
+
+test('zip: путь за пределы каталога и испорченные данные — ошибка, не тихая распаковка', async () => {
+  for (const sName of ['../evil.txt', '/etc/evil', 'a/../../evil.txt', 'C:/evil.txt']) {
+    const sZip = sWriteZip('evil.zip', [{ name: sName, data: 'x' }]);
+    await assert.rejects(pExtractZip(sZip, join(sTmp, 'evil-out')), /Недопустимый путь/, sName);
+  }
+  assert.equal(existsSync(join(sTmp, 'evil.txt')), false);
+  const sBad = sWriteZip('crc.zip', [{ name: 'a.txt', data: 'данные', badCrc: true }]);
+  await assert.rejects(pExtractZip(sBad, join(sTmp, 'crc-out')), /контрольная сумма/);
+  writeFileSync(join(sTmp, 'not.zip'), 'это не архив');
+  assert.throws(() => aZipEntries(join(sTmp, 'not.zip')), /не zip-архив/);
+  // Обрезанный при загрузке архив.
+  const oFull = oMakeZip([{ name: 'a.txt', data: 'x'.repeat(1000) }]);
+  writeFileSync(join(sTmp, 'cut.zip'), oFull.subarray(0, 500));
+  assert.throws(() => aZipEntries(join(sTmp, 'cut.zip')), /не полностью/);
+});
+
+test('архив ЕСП: АТОЛ для Windows — драйвер разрядности сервера кассы', () => {
+  const o64 = pack.oDescribePack(A_WIN_ATOL, 'esmpack_windows_1.6.4.3.754.zip', { sPlatform: 'win32', sArch: 'x64' });
+  assert.equal(o64.error, '');
+  assert.equal(o64.os, 'windows');
+  assert.equal(o64.vendor, 'atol');
+  assert.equal(o64.version, '1.6.4.3.754');
+  assert.deepEqual(o64.esm, { name: 'esm_1.6.4.3-windows-signed-setup.exe', version: '1.6.4.3' });
+  assert.deepEqual(o64.controller, { name: 'esm-lm-controller_1.6.4.3-windows-setup.exe', version: '1.6.4.3' });
+  assert.deepEqual(o64.driver, { name: 'МВсККТ/KKT10-10.10.9.20-windows64-setup-signed.exe', version: '10.10.9.20', bits: '64' });
+  const o32 = pack.oDescribePack(A_WIN_ATOL, 'esmpack_windows_1.6.4.3.754 (1).zip', { sPlatform: 'win32', sArch: 'ia32' });
+  assert.equal(o32.driver.name, 'МВсККТ/KKT10-10.10.9.20-windows32-setup-signed.exe');
+  assert.equal(o32.version, '1.6.4.3.754', 'копия файла из браузера — «(1)» в имени');
+  // Архив 1.6.3 — каталог DKKT вместо МВсККТ.
+  const oOld = pack.oDescribePack(['esm_1.6.3.0-windows-signed-setup.exe', 'DKKT/', 'DKKT/KKT10-10.10.8.24-windows64-setup-signed.exe'],
+    'esmpack_windows_1.6.3.0.123.zip', { sPlatform: 'win32', sArch: 'x64' });
+  assert.equal(oOld.driver.version, '10.10.8.24');
+  assert.equal(oOld.controller, null);
+});
+
+test('архив ЕСП: не для этой системы, не АТОЛ, не ЕСМ — понятный отказ', () => {
+  const fDescribe = (aNames, sName, sPlatform, sArch = 'x64') => pack.oDescribePack(aNames, sName, { sPlatform, sArch });
+  assert.match(fDescribe(A_WIN_ATOL, 'esmpack_windows_1.zip', 'linux').error, /Архив для Windows, а сервер кассы работает на Linux/);
+  assert.match(fDescribe(A_LIN_ATOL, 'esmpack_linux64_1.zip', 'win32').error, /Архив для Linux, а сервер кассы работает на Windows/);
+  assert.match(fDescribe(A_WIN_VIKI, 'esmpack_windows_1.zip', 'win32').error, /Вики \(КОМ-прокси\): автоматическая установка пока только для АТОЛ/);
+  assert.match(fDescribe(A_LIN_POSCENTER, 'esmpack_linux64_1.zip', 'linux').error, /POScenter/);
+  assert.match(fDescribe(['readme.txt'], 'esmpack_x.zip', 'linux').error, /не архив ЕСМ/);
+  assert.match(fDescribe(A_WIN_ATOL, 'esmpack_windows_1.zip', 'darwin').error, /macOS нет/);
+  assert.match(fDescribe(A_LIN_ATOL.filter((s) => !s.startsWith('esm_')), 'esmpack_linux64_1.zip', 'linux').error, /нет ЕСМ для этого компьютера \(amd64\)/);
+});
+
+test('архив ЕСП: АТОЛ для Linux — пакеты своей архитектуры', () => {
+  const o = pack.oDescribePack(A_LIN_ATOL, 'esmpack_linux64_1.6.4.3.754.zip', { sPlatform: 'linux', sArch: 'x64' });
+  assert.equal(o.error, '');
+  assert.equal(o.esm.name, 'esm_1.6.4.3_amd64.deb');
+  assert.equal(o.controller.name, 'esm-lm-controller_1.6.4.3_amd64.deb');
+  assert.deepEqual(o.driver, { name: 'МВсККТ/10.10.9.20-deb.zip', version: '10.10.9.20', arch: 'amd64' });
+  const oArm = pack.oDescribePack(A_LIN_ATOL, 'esmpack_linux64_1.6.4.3.754.zip', { sPlatform: 'linux', sArch: 'arm64' });
+  assert.equal(oArm.esm.name, 'esm_1.6.4.3_arm64.deb');
+  assert.equal(oArm.driver.arch, 'arm64');
+  // Пакеты драйвера во вложенном архиве: обязательные и «Тест драйвера».
+  const aInner = ['qt4/libfptr10-gui-qt4_10.10.9.20_amd64.deb', 'atol-grpc-service_10.10.9.20_amd64.deb', 'atol-grpc-service_10.10.9.20_i386.deb',
+    'libfptr10_10.10.9.20_amd64.deb', 'libfptr10-gui_10.10.9.20_amd64.deb', 'fptr10-test-util_10.10.9.20_amd64.deb',
+    'mdl_1.3.2.0_amd64.deb', 'upd_1.3.1.0_amd64.deb', 'epc-bridge_1.1.3.0_amd64.deb', 'vnc_1.3.1.0_amd64.deb'];
+  assert.deepEqual(inst.oAtolDebs(aInner, 'amd64'), {
+    aCore: ['libfptr10_10.10.9.20_amd64.deb', 'atol-grpc-service_10.10.9.20_amd64.deb', 'mdl_1.3.2.0_amd64.deb', 'upd_1.3.1.0_amd64.deb'],
+    aExtra: ['libfptr10-gui_10.10.9.20_amd64.deb', 'fptr10-test-util_10.10.9.20_amd64.deb'],
+  });
+});
+
+test('поиск архива: «Загрузки» всех пользователей Windows (служба — SYSTEM), свои — на Linux; новые — первыми', () => {
+  assert.deepEqual(pack.aPackDirs({ sPlatform: 'win32', oEnv: { SystemDrive: 'D:' }, sHome: 'C:\\Windows\\system32\\config\\systemprofile',
+    sUploadDir: 'C:\\ProgramData\\kktsite-agent\\piot', fList: () => ['Public', 'Default', 'kassa', 'All Users', 'Админ'] }), [
+    'C:\\ProgramData\\kktsite-agent\\piot', 'D:\\Users\\kassa\\Downloads', 'D:\\Users\\Админ\\Downloads',
+    'C:\\Windows\\system32\\config\\systemprofile\\Downloads',
+  ]);
+  assert.deepEqual(pack.aPackDirs({ sPlatform: 'linux', sHome: '/home/kassa' }), ['/home/kassa/Загрузки', '/home/kassa/Downloads']);
+  const oFiles = {
+    '/home/kassa/Загрузки': ['esmpack_linux64_1.6.4.3.640.zip', 'other.zip', 'esmpack_linux64_1.6.4.3.754.zip'],
+    '/home/kassa/Downloads': ['esmpack_windows_1.6.4.3.754.zip'],
+  };
+  const oTimes = { '1.6.4.3.640': 1, '1.6.4.3.754': 3 };
+  const aFound = pack.aFindPacks({
+    sPlatform: 'linux', sHome: '/home/kassa',
+    fList: (s) => { if (!oFiles[s]) throw new Error('нет'); return oFiles[s]; },
+    fStat: (s) => ({ isFile: () => true, size: 1, mtimeMs: s.includes('windows') ? 2 : oTimes[/_([\d.]+)\.zip$/.exec(s)[1]] }),
+  });
+  assert.deepEqual(aFound.map((o) => o.name), ['esmpack_linux64_1.6.4.3.754.zip', 'esmpack_windows_1.6.4.3.754.zip', 'esmpack_linux64_1.6.4.3.640.zip']);
+});
+
+test('план: что стоит той же или новее — пропуск; старее — обновление; драйвер без службы для ЕСМ — переустановка', () => {
+  const oPack = pack.oDescribePack(A_WIN_ATOL, 'esmpack_windows_1.6.4.3.754.zip', { sPlatform: 'win32', sArch: 'x64' });
+  const fPlan = (oHave) => inst.aPiotPlan(oPack, oHave, { sLmFile: 'regime-2.7.1-1.msi' })
+    .map((o) => `${o.id}:${o.action}${o.note ? `:${o.note}` : ''}`);
+  assert.deepEqual(fPlan({ driver: { version: '', grpc: false }, esm: '', controller: false, lm: false }), [
+    'driver:install', 'esm:install', 'controller:install', 'lm:install:с сайта «Честного знака», логин и пароль — admin',
+  ]);
+  assert.deepEqual(fPlan({ driver: { version: '10.10.9.20', grpc: true }, esm: '1.6.4.3', controller: true, lm: true }), [
+    'driver:skip:установлен 10.10.9.20', 'esm:skip:установлен 1.6.4.3', 'controller:skip:уже установлен', 'lm:skip:уже установлен — логин и пароль прежние',
+  ]);
+  assert.deepEqual(fPlan({ driver: { version: '10.10.8.24', grpc: true }, esm: '1.6.3.0', controller: '1.6.4.3', lm: '2.7.1-45' }), [
+    'driver:install:обновление с 10.10.8.24', 'esm:install:обновление с 1.6.3.0', 'controller:skip:установлен 1.6.4.3', 'lm:skip:установлен 2.7.1-45 — логин и пароль прежние',
+  ]);
+  assert.deepEqual(fPlan({ driver: { version: '10.10.9.21', grpc: false }, esm: '1.6.10.0', controller: '', lm: '' }).slice(0, 2), [
+    'driver:install:установлен 10.10.9.21 без компонентов для ЕСМ — переустановка', 'esm:skip:установлен 1.6.10.0',
+  ]);
+  const [oDriver, , , oLm] = inst.aPiotPlan(oPack, { driver: {} }, { sLmFile: 'regime-2.7.1-1.msi' });
+  assert.equal(oDriver.title, 'Драйвер ККТ АТОЛ, 64 бита');
+  assert.equal(oLm.version, '2.7.1');
+});
+
+test('ЛМ ЧЗ: файл — со страницы оператора (новейший для своей системы), без страницы — известный', () => {
+  const sHtml = `<a href="https://xn--80ajghhoc2aj1c8b.xn--p1ai/upload/regime-1.5.2-600.msi">
+    <a href="/upload/regime-2.7.1-1.msi"> <a href="/upload/regime-2.7.1-1_32.msi"> <a href='/upload/regime-2.10.0-3.msi'>
+    <a href="/upload/ubuntu22_regime_2.7.1-45_amd64.deb"> <a href="/upload/debian11_regime_2.7.1-46_arm64.deb">`;
+  assert.equal(inst.sPickLmFile(sHtml, 'win64'), 'regime-2.10.0-3.msi', '2.10 новее 2.7');
+  assert.equal(inst.sPickLmFile(sHtml, 'win32'), 'regime-2.7.1-1_32.msi');
+  assert.equal(inst.sPickLmFile(sHtml, 'ubuntu22_amd64'), 'ubuntu22_regime_2.7.1-45_amd64.deb');
+  assert.equal(inst.sPickLmFile('', 'debian11_amd64'), 'debian11_regime_2.7.1-45_amd64.deb');
+  assert.equal(inst.sPickLmFile(sHtml, 'nope'), '');
+  assert.equal(inst.sLmKind({ sPlatform: 'win32', bWin64: true }), 'win64');
+  assert.equal(inst.sLmKind({ sPlatform: 'win32', bWin64: false }), 'win32');
+  assert.equal(inst.sLmKind({ sPlatform: 'linux', sArch: 'x64', sOsRelease: 'ID=ubuntu\nVERSION_ID="22.04"' }), 'ubuntu22_amd64');
+  assert.equal(inst.sLmKind({ sPlatform: 'linux', sArch: 'x64', sOsRelease: 'ID=linuxmint\nID_LIKE="ubuntu debian"' }), 'ubuntu22_amd64');
+  assert.equal(inst.sLmKind({ sPlatform: 'linux', sArch: 'arm64', sOsRelease: 'ID=debian' }), 'debian11_arm64');
+  assert.equal(inst.sLmKind({ sPlatform: 'linux', sArch: 'ia32', sOsRelease: 'ID=debian' }), '', 'ЛМ ЧЗ для i386 нет');
+  assert.equal(inst.sLmKind({ sPlatform: 'darwin' }), '');
+});
+
+test('подпись установщика: только действительная подпись АО «ЕСП»', () => {
+  const sEsp = 'E=it@ao-esp.ru, CN=JSC ESP, O=JSC ESP, L=Moscow, S=Moscow, C=RU';
+  assert.equal(inst.sSignatureProblem(`Valid|${sEsp}\r\n`), '');
+  assert.match(inst.sSignatureProblem(`NotSigned|`), /недействительна \(NotSigned\)/);
+  assert.match(inst.sSignatureProblem(`HashMismatch|${sEsp}`), /недействительна \(HashMismatch\)/);
+  assert.match(inst.sSignatureProblem('Valid|CN=Evil Corp, O=Evil Corp'), /подписан не АО «ЕСП»/);
+  assert.match(inst.sSignatureProblem('Valid|CN=JSC ESPionage, O=JSC ESPionage'), /подписан не АО «ЕСП»/);
+  assert.match(inst.sSignatureProblem(''), /нет ответа PowerShell/);
+});
+
+test('команда для Linux: пути в кавычках, апостроф не ломает команду', () => {
+  assert.equal(inst.sLinuxCommand({ sNode: '/opt/kktsite-agent/current/node/node', sMain: '/opt/kktsite-agent/current/app/src/main.js',
+    sData: "/home/o'neil/.config/kktsite-agent", sPack: '/home/kassa/Загрузки/esmpack_linux64_1.6.4.3.754.zip' }),
+  "sudo '/opt/kktsite-agent/current/node/node' '/opt/kktsite-agent/current/app/src/main.js' piot-install"
+    + " --data '/home/o'\\''neil/.config/kktsite-agent' '/home/kassa/Загрузки/esmpack_linux64_1.6.4.3.754.zip'");
+});
+
+test('задание: ждущее — выполняется при запуске; застрявшее посреди установки — прервано', () => {
+  inst.fSaveJob({ state: 'pending', pack: '/x.zip', plan: [] });
+  assert.equal(inst.oPendingJob().pack, '/x.zip');
+  inst.fSaveJob({ state: 'running', pack: '/x.zip', plan: [] });
+  assert.equal(inst.oPendingJob(), null);
+  assert.equal(inst.oReadJob().state, 'failed');
+  assert.match(inst.oReadJob().error, /прервана/);
+  inst.fSaveJob({ state: 'done', pack: '/x.zip', plan: [] });
+  assert.equal(inst.oPendingJob(), null);
+  assert.equal(inst.oReadJob().state, 'done', 'законченное — не трогаем');
+});
+
+test('архив со страницы: сохраняется один, последний; не архив ЕСП — отказ', async () => {
+  const fReq = (oBody) => Object.assign(Readable.from([oBody]), { headers: { 'content-length': String(oBody.length) } });
+  const oZip = oMakeZip(A_WIN_ATOL.map((name) => ({ name, utf8: true, data: 'MZ' })));
+  await assert.rejects(inst.pSavePack(fReq(oZip), 'setup.exe'), /esmpack_/);
+  await assert.rejects(inst.pSavePack(fReq(oZip), '../esmpack_windows_1.zip'), /esmpack_/);
+  await assert.rejects(inst.pSavePack(fReq(Buffer.from('не zip')), 'esmpack_windows_1.zip'), /не zip-архив/);
+  const { path: sFirst } = await inst.pSavePack(fReq(oZip), 'esmpack_windows_1.6.4.3.754.zip');
+  assert.equal(readFileSync(sFirst).length, oZip.length);
+  const { path: sSecond } = await inst.pSavePack(fReq(oZip), 'esmpack_windows_1.6.4.3.755.zip');
+  assert.equal(existsSync(sFirst), false, 'прежний загруженный — удалён');
+  assert.equal(existsSync(sSecond), true);
+  const oState = await inst.pInstallState({ sPack: sSecond });
+  if (process.platform === 'win32' || process.platform === 'linux') {
+    assert.ok(oState.packs.some((o) => o.path === sSecond), 'загруженный архив — в списке');
+  } else {
+    assert.match(oState.error, /для этой системы нет/);
+  }
+});
+
+test('журнал установщиков: без цветовых кодов и процентов apt; чего не хватило apt — по-русски и по-английски', () => {
+  assert.deepEqual(inst.aLogLines('\x1b[90m2026.12.04 12:39:13\x1b[0m \x1b[32mINF\x1b[0m Запуск сервиса\r\n'
+    + '(Чтение базы данных … (Чтение базы данных … 5%(Чтение базы данных … 100%(Чтение базы данных … на данный момент установлено 135811 файлов и каталогов.)\n'
+    + 'Распаковывается esm (1.6.4.3) …\n\n'), ['2026.12.04 12:39:13 INF Запуск сервиса', 'Распаковывается esm (1.6.4.3) …']);
+  assert.equal(inst.aLogLines('1\n2\n3\n4', 2).join(), '3,4', 'только хвост');
+  assert.deepEqual(inst.aMissingDeps('Следующие пакеты имеют неудовлетворённые зависимости:\n'
+    + ' regime : Зависит: libicu67 (>= 67.1-1~) но он не может быть установлен\n'
+    + '          Зависит: libssl1.1 (>= 1.1.1) но он не может быть установлен\n'), ['libicu67', 'libssl1.1']);
+  assert.deepEqual(inst.aMissingDeps(' regime : Depends: libicu67 (>= 67.1-1~) but it is not installable\n'), ['libicu67']);
+  assert.deepEqual(inst.aMissingDeps('E: Unable to locate package'), []);
+});

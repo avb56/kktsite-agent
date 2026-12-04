@@ -99,7 +99,7 @@ export function pFetchText(sUrl, nRedirects = 5) {
  * диск (29.09.2026: http.server по HTTP/1.0 — и агент упал посреди
  * обновления). Классический http/https с паузами справляется.
  */
-function pDownload(oUrl, sFile, nRedirects = 5) {
+export function pDownload(oUrl, sFile, nRedirects = 5) {
   return new Promise((fResolve, fReject) => {
     const oGet = oUrl.protocol === 'https:' ? httpsGet : httpGet;
     const oReq = oGet(oUrl, { timeout: 60_000 }, (oRes) => {
