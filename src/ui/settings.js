@@ -1356,6 +1356,19 @@ function fEsmFillDevices() {
   $('esm-device').value = aDevices.some((o) => o.id === sWas) ? sWas : oDefault?.id ?? '';
 }
 
+// Смена: у самой ККТ (shift, точнее), иначе — по тексту ЕСМ.
+function sEsmShiftState(oState) {
+  if (oState.shift?.state) return oState.shift.state;
+  return oState.kkt?.shiftOpened ? 'opened' : 'closed';
+}
+function sEsmShift(oState) {
+  const sState = sEsmShiftState(oState);
+  const sNo = oState.shift?.number ? ` № ${oState.shift.number}` : '';
+  if (sState === 'expired') return `открыта больше 24 часов${sNo} — переоткройте`;
+  if (sState === 'opened') return `открыта${sNo}`;
+  return 'закрыта';
+}
+
 const sEsmMark = (oCheck) => (!oCheck ? '—' : oCheck.ok ? `в порядке${oCheck.text ? ` (${oCheck.text})` : ''}` : oCheck.text || 'ошибка');
 
 function fRenderEsm(oState) {
@@ -1376,7 +1389,7 @@ function fRenderEsm(oState) {
     sState = !oInst || !oInst.registered ? `ЕСМ ${oState.version} видит ККТ — ТС ПИоТ ещё не зарегистрирован`
       : `ТС ПИоТ зарегистрирован${oInst.state && !/^зарегистрирован$/i.test(oInst.state) ? ` — ${oInst.state}` : ''}`;
     aRows.push(['ККТ', `${oKkt.model}, ЗН ${oKkt.serial}, РНМ ${oKkt.rnm}`], ['ФН', oKkt.fn], ['ИНН', oKkt.inn],
-      ['Драйвер', oKkt.driver], ['Смена', oKkt.shiftState || '—']);
+      ['Драйвер', oKkt.driver], ['Смена', sEsmShift(oState)]);
     if (oInst) {
       aRows.push(['Лицензия ЕСМ', oInst.license ? `${oInst.license.active ? 'активна' : 'не активна'}${oInst.license.till ? ` до ${oInst.license.till.slice(0, 10).split('-').reverse().join('.')}` : ''}` : '—']);
       if (oState.status?.error) aRows.push(['Состояние', oState.status.error]);
@@ -1398,10 +1411,19 @@ function fRenderEsm(oState) {
     return [oDt, oDd];
   }));
   const bKkt = Boolean(oState.available && oState.kkt);
-  const bShiftClosed = bKkt && !oState.kkt.shiftOpened;
-  $('esm-shift-form').hidden = !bShiftClosed;
-  $('esm-shift-hint').hidden = !bShiftClosed;
-  $('esm-register-row').hidden = !bKkt || bShiftClosed || Boolean(oState.instance?.registered);
+  const sShift = bKkt ? sEsmShiftState(oState) : '';
+  // Закрыта — «Открыть»; истекла — «Переоткрыть» (закрыть и открыть одним
+  // нажатием) и отдельно «Закрыть»: под разными кассирами закрывают и
+  // открывают по очереди. Открыта — смену не трогаем.
+  $('esm-shift-form').hidden = !bKkt || sShift === 'opened';
+  $('esm-open').hidden = sShift !== 'closed';
+  $('esm-reopen').hidden = sShift !== 'expired';
+  $('esm-close').hidden = sShift !== 'expired';
+  $('esm-shift-hint').textContent = sShift === 'expired'
+    ? 'Смена открыта больше 24 часов: ККТ не выполнит ни регистрацию, ни продажу. Переоткройте смену — или закройте и откройте её отдельно, если это делают разные кассиры.'
+    : 'Регистрация ТС ПИоТ выполняется при открытой смене. Номер и состояние смены кассе «ККТ Сайт» не важны: смену можно открыть сейчас, кассир затем просто продолжит работу.';
+  $('esm-shift-hint').hidden = !bKkt || sShift === 'opened';
+  $('esm-register-row').hidden = !bKkt || sShift !== 'opened' || Boolean(oState.instance?.registered);
   $('esm-lm-form').hidden = !oState.instance;
   // Проверка кодов идёт не на этот ЕСМ — предложить направить её сюда.
   sEsmPiotUrl = oState.instance && oState.piotUrl !== oState.piotTarget ? oState.piotUrl : '';
@@ -1581,10 +1603,11 @@ async function pStart() {
   $('piot-trust').addEventListener('click', (oEvent) => pTrustPiot(oEvent.currentTarget));
   $('esm-device').addEventListener('change', () => pLoadEsm());
   $('esm-refresh').addEventListener('click', (oEvent) => pLoadEsm(oEvent.currentTarget));
-  $('esm-shift-form').addEventListener('submit', (oEvent) => {
-    oEvent.preventDefault();
-    pEsmAction(oEvent.submitter ?? oEvent.currentTarget.querySelector('button'), { action: 'openShift', operator: $('esm-operator').value.trim() }, 'Смена открыта');
-  });
+  $('esm-shift-form').addEventListener('submit', (oEvent) => oEvent.preventDefault());
+  for (const [sId, sAction, sDone] of [['esm-open', 'openShift', 'Смена открыта'], ['esm-close', 'closeShift', 'Смена закрыта'],
+    ['esm-reopen', 'reopenShift', 'Смена переоткрыта']]) {
+    $(sId).addEventListener('click', (oEvent) => pEsmAction(oEvent.currentTarget, { action: sAction, operator: $('esm-operator').value.trim() }, sDone));
+  }
   $('esm-register').addEventListener('click', (oEvent) => pEsmAction(oEvent.currentTarget, { action: 'register' }, 'ТС ПИоТ зарегистрирован'));
   $('esm-use-piot').addEventListener('click', async (oEvent) => {
     const oButton = oEvent.currentTarget;

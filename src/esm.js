@@ -139,7 +139,12 @@ export async function pEsmState(sSerial = '') {
  * отправить регистрационные данные ККТ — заводской номер, номер ФН, ИНН. Смена
  * на ККТ должна быть открыта: ЕСМ читает её данные через драйвер.
  */
-export async function pEsmRegister(sSerial = '') {
+export async function pEsmRegister(sSerial = '', { sShift = '' } = {}) {
+  // sShift — состояние смены, прочитанное агентом у самой ККТ (closed |
+  // opened | expired): точнее текста ЕСМ, который истёкшую смену может и не
+  // отличать. Проверяется до обращения к ЕСМ. Нет его — по тексту ЕСМ.
+  if (sShift === 'expired') throw new EsmError('Смена открыта больше 24 часов: переоткройте её (закройте и откройте заново), затем регистрируйте ТС ПИоТ');
+  if (sShift && sShift !== 'opened') throw new EsmError('Смена на ККТ закрыта: откройте смену, затем регистрируйте ТС ПИоТ');
   const oState = await pEsmState(sSerial);
   if (!oState.available) throw new EsmError(oState.error);
   const oKkt = oState.kkt;
@@ -148,7 +153,7 @@ export async function pEsmRegister(sSerial = '') {
       ? `ЕСМ не видит эту ККТ (видит: ${oState.kkts.join(', ')})`
       : 'ЕСМ не видит ни одной ККТ: проверьте, что установлен драйвер ККТ из дистрибутива ЕСМ и его служба запущена');
   }
-  if (!oKkt.shiftOpened) throw new EsmError('Смена на ККТ закрыта: откройте смену, затем регистрируйте ТС ПИоТ');
+  if (!sShift && !oKkt.shiftOpened) throw new EsmError('Смена на ККТ закрыта: откройте смену, затем регистрируйте ТС ПИоТ');
   if (!oState.instance) {
     const aAll = await aInstances();
     const nShift = aAll.length ? Math.max(...aAll.map((o) => Number(o.softPort) - N_SOFT_PORT), ...aAll.map((o) => Number(o.port) - N_PORT)) + 1 : 0;

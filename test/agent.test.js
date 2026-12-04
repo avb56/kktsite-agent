@@ -11,6 +11,8 @@ import { join } from 'node:path';
 const sDataDir = mkdtempSync(join(tmpdir(), 'kkt-agent-test-'));
 process.env.KKT_AGENT_DATA = sDataDir;
 
+// ЕСМ в тестах — недоступен (настоящий на стенде слушает 51077).
+process.env.KKT_AGENT_ESM_URL = 'http://127.0.0.1:9';
 const { fSetDriverFactory } = await import('../src/driver.js');
 const { Registry } = await import('../src/registry.js');
 const { oCreateAgentServer, sDriverUriCom } = await import('../src/server.js');
@@ -32,6 +34,7 @@ const oKkt = {
   sSell: 'ok', // ok | lostAfterClose | lostBeforeClose | notPrinted | fail
   aLog: [],
   bPowered: true, // ККТ «switchable» включена: открывается драйвером
+  sShift: 'closed', // closed | opened | expired
 };
 const fDriverError = (nCode, sText) => Object.assign(new Error(sText), { code: nCode, description: sText });
 
@@ -40,6 +43,16 @@ function vScenario(oTask) {
   if (!oKkt.bOnline) throw fDriverError(2, 'Нет связи');
   switch (oTask.type) {
     case 'getFnStatus': return { fnStatus: { fiscalDocumentNumber: oKkt.nFd } };
+    case 'getShiftStatus': return { shiftStatus: { number: 7, state: oKkt.sShift } };
+    case 'getDeviceInfo': return { deviceInfo: { serial: '00106106023823' } };
+    case 'openShift':
+      if (oKkt.sShift !== 'closed') throw fDriverError(68, 'Смена открыта - операция невозможна');
+      oKkt.sShift = 'opened';
+      return {};
+    case 'closeShift':
+      if (oKkt.sShift === 'closed') throw fDriverError(69, 'Смена закрыта - операция невозможна');
+      oKkt.sShift = 'closed';
+      return {};
     case 'getDeviceStatus': return { deviceStatus: { paperPresent: oKkt.bPaper, coverOpened: false } };
     case 'continuePrint':
       if (!oKkt.bPaper) throw fDriverError(44, 'Нет бумаги');
@@ -759,4 +772,30 @@ test('сеть ККТ стека kkt-core: 192.168.137.1 — этот ПК (ТС
   assert.equal(sKktTargetHost('192.168.137.1'), '127.0.0.1', 'адреса шлюза у ПК в PPP и libusb нет');
   assert.equal(sKktTargetHost('ofd.masterfich.ru'), 'ofd.masterfich.ru');
   assert.equal(sKktTargetHost('192.168.137.10'), '192.168.137.10');
+});
+
+test('ЕСМ: смена — у самой ККТ; истекла — переоткрыть одним заданием, регистрация до этого — отказ', async (t) => {
+  Object.assign(oKkt, { bScenario: true, bOnline: true, sShift: 'expired', aLog: [] });
+  t.after(() => Object.assign(oKkt, { bScenario: false, sShift: 'closed' }));
+  const oState = (await pCall('GET', '/agentEsm?deviceID=1')).oBody;
+  assert.deepEqual(oState.shift, { state: 'expired', number: 7 });
+  assert.equal(oState.available, false, 'ЕСМ нет — смена всё равно видна');
+
+  const oReg = await pCall('POST', '/agentEsm?deviceID=1', { action: 'register' });
+  assert.equal(oReg.nStatus, 409);
+  assert.match(oReg.oBody.error.description, /больше 24 часов: переоткройте/);
+
+  assert.equal((await pCall('POST', '/agentEsm?deviceID=1', { action: 'reopenShift' })).nStatus, 400, 'без кассира — отказ');
+  oKkt.aLog = [];
+  const oReopen = await pCall('POST', '/agentEsm?deviceID=1', { action: 'reopenShift', operator: 'Иванов И. И.' });
+  assert.equal(oReopen.nStatus, 200);
+  assert.deepEqual(oKkt.aLog.filter((s) => /Shift$/.test(s) && s !== 'getShiftStatus'), ['closeShift', 'openShift'], 'закрыть, затем открыть');
+  assert.equal(oReopen.oBody.shift.state, 'opened');
+
+  // Под разными кассирами — по отдельности.
+  assert.equal((await pCall('POST', '/agentEsm?deviceID=1', { action: 'closeShift', operator: 'Петров П. П.' })).oBody.shift.state, 'closed');
+  assert.equal((await pCall('POST', '/agentEsm?deviceID=1', { action: 'openShift', operator: 'Сидоров С. С.' })).oBody.shift.state, 'opened');
+  const oTwice = await pCall('POST', '/agentEsm?deviceID=1', { action: 'openShift', operator: 'Сидоров С. С.' });
+  assert.equal(oTwice.nStatus, 409);
+  assert.match(oTwice.oBody.error.description, /Смена открыта/);
 });

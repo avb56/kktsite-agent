@@ -91,6 +91,17 @@ test('ЕСМ: регистрация — только при открытой с
   assert.equal(oFake.aCalls.filter(([m, u]) => m === 'POST' && u === '/api/v1/tspiot').length, 0);
 });
 
+test('ЕСМ: смена у ККТ важнее текста ЕСМ — истекла: отказ без запроса в ЕСМ, открыта: регистрирует', async () => {
+  oFake.bShiftOpened = false;
+  oFake.aCalls = [];
+  await assert.rejects(esm.pEsmRegister('00106106023823', { sShift: 'expired' }), /больше 24 часов/);
+  assert.equal(oFake.aCalls.length, 0, 'в ЕСМ не обращались');
+  await assert.rejects(esm.pEsmRegister('00106106023823', { sShift: 'closed' }), /закрыта/);
+  const { tspiotId } = await esm.pEsmRegister('00106106023823', { sShift: 'opened' });
+  assert.equal(tspiotId, 'test-tspiot-id', 'ЕСМ пишет «Закрыта», но ККТ говорит «открыта» — регистрируем');
+  oFake.bShiftOpened = true;
+});
+
 test('ЕСМ: учётка ЛМ ЧЗ — адрес контроллера сохраняется, без логина и пароля — отказ', async () => {
   await assert.rejects(esm.pEsmSetLm('00106106023823', { login: 'a' }), /логин и пароль/);
   oFake.aCalls = [];

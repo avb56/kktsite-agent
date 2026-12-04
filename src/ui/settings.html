@@ -154,10 +154,11 @@
         <label>Кассир
           <input name="operator" id="esm-operator" maxlength="64" value="Администратор">
         </label>
-        <button type="submit" class="primary">Открыть смену</button>
+        <button type="button" class="primary" id="esm-reopen" hidden>Переоткрыть смену</button>
+        <button type="button" class="primary" id="esm-open" hidden>Открыть смену</button>
+        <button type="button" id="esm-close" hidden>Закрыть смену</button>
       </form>
-      <p class="muted" id="esm-shift-hint" hidden>Регистрация ТС ПИоТ выполняется при открытой смене. Номер и
-        состояние смены кассе «ККТ Сайт» не важны: смену можно открыть сейчас, кассир затем просто продолжит работу.</p>
+      <p class="muted" id="esm-shift-hint" hidden></p>
       <div class="actions" id="esm-register-row" hidden>
         <button type="button" class="primary" id="esm-register">Зарегистрировать ТС ПИоТ</button>
       </div>

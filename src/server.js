@@ -30,8 +30,9 @@
 // модуля, «Проверить связь» и подтверждение нового сертификата. Свои ошибки
 // (нет связи, сертификат сменился) — 502 в формате ошибок агента.
 // ЕСМ (esm.js): GET /api/v2/agentEsm?deviceID= — состояние ТС ПИоТ для ККТ;
-// POST {action: 'openShift', operator} | {action: 'register'} |
-// {action: 'lm', login, password} — настройка «под ключ».
+// POST {action: 'openShift' | 'closeShift' | 'reopenShift', operator} |
+// {action: 'register'} | {action: 'lm', login, password} — настройка «под ключ».
+// Состояние смены (shift) агент читает у самой ККТ: closed | opened | expired.
 //
 // Страница настроек — GET / (файлы в src/ui), на тех же запросах. Авторизация
 // у неё та же, что у API: браузер спросит логин и пароль, если учётки заведены.
@@ -108,6 +109,17 @@ async function pDeviceSerial(oDevice) {
     return String(oInfo?.deviceInfo?.serial ?? oInfo?.serial ?? '');
   } catch {
     return '';
+  }
+}
+
+/** Смена у самой ККТ: {state: closed | opened | expired, number} или null (не ответила). */
+async function pDeviceShift(oDevice) {
+  if (!oDevice.oHandle) return null;
+  try {
+    const oStatus = (await oDevice.pOperation({ type: 'getShiftStatus' }))?.shiftStatus;
+    return oStatus?.state ? { state: String(oStatus.state), number: Number(oStatus.number) || 0 } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -411,20 +423,30 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
     if (sPath === '/api/v2/agentEsm') {
       const oDevice = oRegistry.oGet(sDeviceId);
       const sSerial = await pDeviceSerial(oDevice);
-      const pState = async () => ({ ...await pEsmState(sSerial), deviceSerial: sSerial, piotTarget: sPiotTarget() });
+      const pState = async () => ({ ...await pEsmState(sSerial), deviceSerial: sSerial, piotTarget: sPiotTarget(), shift: await pDeviceShift(oDevice) });
       if (sMethod === 'GET') return fSend(oRes, 200, await pState());
       if (sMethod === 'POST') {
         const oBody = await pReadJson(oReq);
         try {
-          if (oBody.action === 'openShift') {
+          // Смена: открыть, закрыть или переоткрыть (истекла — закрыть и открыть
+          // одним заданием). Кассир — в отчёты о закрытии и открытии смены.
+          const O_SHIFT = {
+            openShift: [['openShift'], 'открыта'],
+            closeShift: [['closeShift'], 'закрыта'],
+            reopenShift: [['closeShift', 'openShift'], 'переоткрыта'],
+          };
+          if (O_SHIFT[oBody.action]) {
+            const [aTypes, sDone] = O_SHIFT[oBody.action];
             const sName = String(oBody.operator ?? '').trim();
-            if (!sName) throw new AgentError(400, 'Укажите кассира: его имя войдёт в отчёт об открытии смены');
-            await pRunQueued(oDevice, [{ type: 'openShift', operator: { name: sName.slice(0, 64) } }]);
-            fLog(`ЕСМ: ККТ [${oDevice.id}] — смена открыта (кассир ${sName})`);
+            if (!sName) throw new AgentError(400, 'Укажите кассира: его имя войдёт в отчёт о смене');
+            await pRunQueued(oDevice, aTypes.map((type) => ({ type, operator: { name: sName.slice(0, 64) } })));
+            fLog(`ЕСМ: ККТ [${oDevice.id}] — смена ${sDone} (кассир ${sName})`);
             return fSend(oRes, 200, await pState());
           }
           if (oBody.action === 'register') {
-            const { tspiotId, state: oState } = await pEsmRegister(sSerial);
+            // Перед регистрацией — смена у самой ККТ: страница могла быть открыта давно.
+            const oShift = await pDeviceShift(oDevice);
+            const { tspiotId, state: oState } = await pEsmRegister(sSerial, { sShift: oShift?.state || '' });
             fLog(`ЕСМ: ККТ [${oDevice.id}] — ТС ПИоТ зарегистрирован${tspiotId ? `, ${tspiotId}` : ''}`);
             // Модуль этой ККТ — на своём порту (вторая ККТ — 51402 и т. д.): если
             // адрес модуля не задавали руками, ставим его.
@@ -439,7 +461,7 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
           if (oError instanceof EsmError) throw new AgentError(409, oError.message);
           throw oError;
         }
-        throw new AgentError(400, "action: 'openShift' (с operator), 'register' или 'lm' (с login и password)");
+        throw new AgentError(400, "action: 'openShift' | 'closeShift' | 'reopenShift' (с operator), 'register' или 'lm' (с login и password)");
       }
     }
 
