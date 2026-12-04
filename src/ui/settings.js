@@ -1628,7 +1628,6 @@ async function pStart() {
     oEvent.preventDefault();
     pEsmAction(oEvent.submitter ?? oEvent.currentTarget.querySelector('button'),
       { action: 'lm', login: $('esm-lm-login').value.trim(), password: $('esm-lm-password').value }, 'Учётная запись ЛМ ЧЗ сохранена');
-    $('esm-lm-password').value = '';
   });
   $('notify').addEventListener('mouseenter', fNotifyPause);
   $('notify').addEventListener('mouseleave', () => { if (aNotifyQueue.length) fNotifyResume(); });
