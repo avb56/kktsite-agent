@@ -288,3 +288,9 @@ test('журнал установщиков: без цветовых кодов 
   assert.deepEqual(inst.aMissingDeps(' regime : Depends: libicu67 (>= 67.1-1~) but it is not installable\n'), ['libicu67']);
   assert.deepEqual(inst.aMissingDeps('E: Unable to locate package'), []);
 });
+
+test('подпись: неподписанный установщик ЕСП пускается только по известной SHA-256', () => {
+  assert.equal(inst.bKnownUnsigned('e5f30c9ed0233bd2c02ae712f642071748656be5a44278266574353a24fe6af4'), true, 'контроллер ЛМ ЧЗ 1.6.3.0');
+  assert.equal(inst.bKnownUnsigned('0'.repeat(64)), false);
+  assert.equal(inst.bKnownUnsigned('constructor'), false);
+});

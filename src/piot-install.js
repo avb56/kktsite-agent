@@ -26,7 +26,8 @@
 // журнал команда пишет в каталог данных агента — страница их показывает.
 
 import { execFile, spawn } from 'node:child_process';
-import { appendFileSync, chownSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, chownSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -322,7 +323,29 @@ export function sSignatureProblem(sOutput, aSigners = A_SIGNERS) {
   return '';
 }
 
-async function pCheckSignature(sFile) {
+// Установщики ЕСП, выпущенные без подписи, — по SHA-256 файла: контроллер ЛМ
+// ЧЗ в архиве 1.6.3.0.123 не подписан (в 1.6.4.3 — уже подписан).
+const O_KNOWN_UNSIGNED = {
+  e5f30c9ed0233bd2c02ae712f642071748656be5a44278266574353a24fe6af4: 'esm-lm-controller_1.6.3.0-windows-setup.exe (esmpack_windows_1.6.3.0.123)',
+};
+
+/** SHA-256 файла потоком (установщики — сотни мегабайт). */
+async function pSha256(sFile) {
+  const oHash = createHash('sha256');
+  await pipeline(createReadStream(sFile), oHash);
+  return oHash.digest('hex');
+}
+
+export function bKnownUnsigned(sSha256) {
+  return Object.prototype.hasOwnProperty.call(O_KNOWN_UNSIGNED, sSha256);
+}
+
+async function pCheckSignature(sFile, fJobLog = () => {}) {
+  const sSha256 = await pSha256(sFile);
+  if (bKnownUnsigned(sSha256)) {
+    fJobLog(`${basename(sFile)}: без подписи, но совпадает с известным файлом ЕСП (${O_KNOWN_UNSIGNED[sSha256]}, SHA-256 ${sSha256.slice(0, 12)}…)`);
+    return;
+  }
   // Путь — через переменную окружения: без экранирования в командной строке.
   const { nCode, sOut } = await pRun('powershell', ['-NoProfile', '-NonInteractive', '-Command',
     "$s = Get-AuthenticodeSignature -FilePath $env:KKT_AGENT_SIGNED_FILE; Write-Output ($s.Status.ToString() + '|' + $s.SignerCertificate.Subject)"],
@@ -332,7 +355,7 @@ async function pCheckSignature(sFile) {
 }
 
 async function pRunWindowsStep(oStep, sFile, fJobLog) {
-  await pCheckSignature(sFile);
+  await pCheckSignature(sFile, fJobLog);
   const aArgs = oStep.id === 'driver' ? ['/S', '/AcceptLicense'] : ['/S'];
   fJobLog(`${oStep.title}: ${basename(sFile)} ${aArgs.join(' ')}`);
   const { nCode } = await pRun(sFile, aArgs);
