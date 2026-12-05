@@ -33,7 +33,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, chownSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline, rmSync } from './fsx.js';
 import { pHttpFetch } from './http-fetch.js';
@@ -796,8 +796,8 @@ const A_TERMINALS = [
 export function aFindTerminal({ fExists = existsSync, sPath = process.env.PATH || '/usr/local/bin:/usr/bin:/bin' } = {}) {
   const aDirs = [...new Set([...sPath.split(':').filter(Boolean), '/usr/bin', '/bin'])];
   for (const [sName, aArgs] of A_TERMINALS) {
-    const sDir = aDirs.find((s) => fExists(join(s, sName)));
-    if (sDir) return [join(sDir, sName), aArgs];
+    const sDir = aDirs.find((s) => fExists(posix.join(s, sName)));
+    if (sDir) return [posix.join(sDir, sName), aArgs];
   }
   return null;
 }
