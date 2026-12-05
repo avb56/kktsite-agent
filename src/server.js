@@ -245,7 +245,8 @@ function aHeldPortsOf(oRegistry) {
     rndisByDriver: o.connectionSettings.port === 'driver' && /^tcp:\/\/192\.168\.137\.111\b/i.test(o.connectionSettings.driverUri || ''),
     osNet: Boolean(o.oHandle?.bOsNet),
     // Режим USB Штриха — через саму ККТ (в очереди её обращений).
-    pMode: String(o.connectionSettings.model) === 'shtrih' ? () => o.pShtrihMode(false) : null,
+    // async: не подключённая ККТ бросает сразу — поиск ловит это как отказ.
+    pMode: String(o.connectionSettings.model) === 'shtrih' ? async () => o.pShtrihMode(false) : null,
   }));
 }
 
