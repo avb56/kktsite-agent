@@ -92,11 +92,12 @@ test('производители: одна таблица — список КК�
   assert.equal(bPiotDevice('atol', oShtrihDrv), false);
   assert.equal(sVendorOfEsmDriver('Посцентр 1.9.1-111'), 'shtrih');
   assert.equal(sVendorOfEsmDriver('АТОЛ 10.10.9.20'), 'atol');
-  // По умолчанию: ККТ, которую видит ЕСМ; выбранная ККТ; архив; Атол. Вики мастер пока не умеет.
+  // По умолчанию: ККТ, которую видит ЕСМ; выбранная ККТ; архив; Атол.
   assert.equal(sDefaultVendor({ oEsm: { kkt: { driver: 'Посцентр 1.9.1' } }, oDevice: oAtol }), 'shtrih');
   assert.equal(sDefaultVendor({ oDevice: oShtrihRndis }), 'shtrih');
   assert.equal(sDefaultVendor({ oPack: { vendor: 'poscenter' } }), 'shtrih');
-  assert.equal(sDefaultVendor({ oDevice: { connectionSettings: { model: 'viki' } } }), 'atol');
+  assert.equal(sDefaultVendor({ oDevice: { connectionSettings: { model: 'viki' } } }), 'viki');
+  assert.equal(sDefaultVendor({ oPack: { vendor: 'viki' } }), 'viki');
 });
 
 test('мастер для Штрих-М: шаг «ККТ Штрих-М»; добавлен не через драйвер — не пройден; архив АТОЛ — ошибка', () => {
@@ -137,4 +138,34 @@ test('мастер: ЕСМ стоит, в выбранном архиве нов
   assert.deepEqual(oStep, { id: 'install', title: 'Обновление', state: 'done', summary: 'ЕСМ 1.6.3.0 — в архиве новее: ЕСМ 1.6.4.4' });
   const oNew = aWizardSteps({ oPinst: { pack: oPack, plan: [{ id: 'lm', action: 'install' }] }, oEsm: oEsmBase }).find((o) => o.id === 'install');
   assert.equal(oNew.title, 'Установка', 'доставить недостающее — не обновление');
+});
+
+const S_PROXY_PORT = '/run/kktsite-comproxy/kkt';
+const oVikiDirect = { id: '3', name: 'Вики', isActive: true, connectionSettings: { model: 'viki', port: 'com', com: '/dev/serial/by-id/usb-STMicroelectronics_STM32-if00' } };
+const oVikiProxy = { ...oVikiDirect, connectionSettings: { ...oVikiDirect.connectionSettings, com: S_PROXY_PORT } };
+const oProxy = { installed: true, active: true, version: '3.3.9', kktPort: S_PROXY_PORT, physicalPort: '/dev/serial/by-id/usb-STMicroelectronics_STM32-if00' };
+
+test('мастер для Вики: ККТ — только на порту КОМ-прокси; служба остановлена; ЕСМ не видит — про прошивку', () => {
+  assert.equal(bPiotDevice('viki', oVikiProxy, S_PROXY_PORT), true);
+  assert.equal(bPiotDevice('viki', oVikiDirect, S_PROXY_PORT), false, 'напрямую — ЕСМ её не увидит');
+  assert.equal(bPiotDevice('viki', oVikiProxy), false, 'КОМ-прокси нет');
+  assert.equal(sVendorOfEsmDriver('Кристалл ДККТ 1.0.1'), 'viki');
+  const oEsm = { available: true, version: '1.6.4.3', kkt: null, comproxy: oProxy, piotPort: { state: 'other', name: 'kktsite-comproxy' } };
+  const fKkt = (o) => aWizardSteps({ sVendor: 'viki', sDeviceId: '3', ...o }).find((oStep) => oStep.id === 'kkt');
+  assert.equal(fKkt({ oEsm, aDevices: [oVikiDirect] }).state, 'current');
+  assert.deepEqual(fKkt({ oEsm, aDevices: [oVikiProxy] }), { id: 'kkt', title: 'ККТ Вики', state: 'failed', summary: 'ЕСМ не видит эту ККТ — ЕСМ работает с Вики на прошивке 665.4.45 и новее' });
+  assert.equal(fKkt({ oEsm: { ...oEsm, kkt: { serial: '0493033379' } }, aDevices: [oVikiProxy] }).state, 'done');
+  assert.equal(fKkt({ oEsm: { ...oEsm, comproxy: { ...oProxy, active: false } }, aDevices: [oVikiProxy] }).summary, 'служба КОМ-прокси не запущена');
+  // КОМ-прокси не стоит — шаг «Установка» не пройден, хоть ЕСМ и отвечает.
+  const oInstall = aWizardSteps({ oEsm: { available: true, version: '1.6.4.3' }, sVendor: 'viki', bDriver: false }).find((o) => o.id === 'install');
+  assert.equal(oInstall.summary, 'ЕСМ 1.6.4.3 стоит, нет КОМ-прокси Кристалла');
+});
+
+test('мастер для Вики: :4042 у модуля Посцентра в сервере кассы или у службы АТОЛ — ошибка; у КОМ-прокси — так и надо', () => {
+  assert.match(sPiotPortProblem({ piotPort: { state: 'self' } }, 'viki'), /драйвером Посцентра в сервере кассы/);
+  assert.match(sPiotPortProblem({ piotPort: { state: 'other', name: 'atol-grpc-service' } }, 'viki'), /службой АТОЛ/);
+  assert.equal(sPiotPortProblem({ piotPort: { state: 'other', name: 'kktsite-comproxy' } }, 'viki'), '');
+  assert.equal(sPiotPortProblem({ piotPort: { state: 'other', name: 'ComProxySrv.exe' } }, 'viki'), '');
+  assert.equal(sPiotPortProblem({ piotPort: { state: 'other', name: '' } }, 'viki'), '', 'на Linux чужое имя не узнать — не пугаем');
+  assert.match(sPiotPortProblem({ piotPort: { state: 'other', name: 'kktsite-comproxy' } }, 'shtrih'), /занят КОМ-прокси Кристалла \(ККТ Вики\)/);
 });

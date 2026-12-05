@@ -33,13 +33,35 @@ export function sDefaultVendor({ oEsm = null, oDevice = null, oPack = null } = {
   return aTry.find((s) => oKktVendor(s)?.piot) || 'atol';
 }
 
-/** Чужая программа держит порт ТС ПИоТ драйвера (:4042) — текст для шага «ККТ», иначе ''. */
+const bComproxyName = (s) => /comproxy/i.test(s || '');
+
+/**
+ * Чужая программа держит порт ТС ПИоТ драйвера (:4042) — текст для шага «ККТ»,
+ * иначе ''. Порт один на ПК: ЕСМ видит ККТ того, кто занял его первым —
+ * модуль Посцентра в сервере кассы (Штрих-М), служба АТОЛ или КОМ-прокси (Вики).
+ */
 export function sPiotPortProblem(oEsm, sVendor) {
-  if (sVendor !== 'shtrih' || oEsm?.piotPort?.state !== 'other') return '';
-  const sWho = /atol/i.test(oEsm.piotPort.name || '') ? 'службой АТОЛ для ЕСМ (atol-grpc-service)'
-    : oEsm.piotPort.name ? `программой ${oEsm.piotPort.name}` : 'другой программой';
-  return `порт 4042 занят ${sWho} — ЕСМ не увидит ККТ через драйвер Посцентра. Остановите её и отключите автозапуск, затем перезапустите сервер кассы`;
+  const oPort = oEsm?.piotPort;
+  if (!oPort) return '';
+  const sName = oPort.name || '';
+  const sWho = /atol/i.test(sName) ? 'службой АТОЛ для ЕСМ (atol-grpc-service)'
+    : bComproxyName(sName) ? 'КОМ-прокси Кристалла (ККТ Вики)'
+    : sName ? `программой ${sName}` : 'другой программой';
+  if (sVendor === 'shtrih' && oPort.state === 'other') {
+    return `порт 4042 занят ${sWho} — ЕСМ не увидит ККТ через драйвер Посцентра. Остановите её и отключите автозапуск, затем перезапустите сервер кассы`;
+  }
+  if (sVendor === 'viki' && oPort.state === 'self') {
+    return 'порт 4042 занят драйвером Посцентра в сервере кассы (Штрих-М через драйвер) — ЕСМ не увидит Вики через КОМ-прокси. Уберите путь к драйверу Посцентра или перенесите Штрих-М на другой компьютер, затем перезапустите сервер кассы и КОМ-прокси';
+  }
+  // На Windows КОМ-прокси — ComProxySrv.exe; на Linux имя другой службы не узнать — только АТОЛ и наш КОМ-прокси.
+  if (sVendor === 'viki' && oPort.state === 'other' && sName && !bComproxyName(sName)) {
+    return `порт 4042 занят ${sWho} — ЕСМ не увидит Вики через КОМ-прокси. Остановите её и отключите автозапуск, затем перезапустите КОМ-прокси`;
+  }
+  return '';
 }
+
+/** Прошивка Вики, с которой работает DkktAgent (инструкция ЕСП v1.8, «Минимальные требования»). */
+export const S_VIKI_MIN_FIRMWARE = '665.4.45';
 
 /** Смена: у самой ККТ (shift), иначе — по тексту ЕСМ. */
 export function sEsmShiftState(oEsm) {
@@ -76,7 +98,8 @@ export function sLmStatusText(oLmState) {
  */
 export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDeviceId = '', oFind = {}, sVendor = 'atol', bDriver = true } = {}) {
   const oVendor = oKktVendor(sVendor) || oKktVendor('atol');
-  const bMine = (oD) => bPiotDevice(oVendor.id, oD);
+  const oProxy = oEsm?.comproxy || null;
+  const bMine = (oD) => bPiotDevice(oVendor.id, oD, oProxy?.kktPort);
   const bBusy = bPinstBusy(oPinst);
   const bEsmUp = Boolean(oEsm?.available);
   const oPack = oPinst?.pack && !oPinst.pack.error ? oPinst.pack : null;
@@ -87,8 +110,9 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
 
   // 1. Архив: нужен, только пока ЕСМ (или драйвер ККТ) не стоит.
   const bReady = bEsmUp && bDriver;
-  if (bReady) o.pack = ['done', oPack ? oPack.name : 'не нужен — ЕСМ уже установлен'];
-  else if (oPack?.vendor && sVendorOfPack(oPack.vendor) !== oVendor.id) {
+  const bOtherPack = Boolean(oPack?.vendor) && sVendorOfPack(oPack.vendor) !== oVendor.id;
+  if (bReady) o.pack = ['done', oPack && !bOtherPack ? oPack.name : 'не нужен — ЕСМ уже установлен'];
+  else if (bOtherPack) {
     o.pack = ['failed', `архив для ${oPack.vendorName}, а выбрана ${oVendor.kkt} — скачайте в кабинете ЕСП архив для своего производителя`];
   } else if (oPack) o.pack = ['done', oPack.name];
   else o.pack = [oPinst?.pack?.error || oPinst?.error ? 'failed' : 'todo', ''];
@@ -101,7 +125,7 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
   const bUpdate = bEsmUp && aUpdates.length > 0;
   if (bBusy) o.install = ['busy', 'идёт установка'];
   else if (bEsmUp && !bDriver && oJob?.state === 'failed') o.install = ['failed', oJob.error || 'установка не завершена'];
-  else if (bEsmUp && !bDriver) o.install = ['todo', `ЕСМ ${oEsm.version || ''} стоит, нет драйвера ${oVendor.driverTitle.replace(/^Драйвер ККТ /, '')}`];
+  else if (bEsmUp && !bDriver) o.install = ['todo', `ЕСМ ${oEsm.version || ''} стоит, нет ${oVendor.id === 'viki' ? oVendor.driverTitle : `драйвера ${oVendor.driverTitle.replace(/^Драйвер ККТ /, '')}`}`];
   else if (bUpdate) o.install = ['done', `ЕСМ ${oEsm.version || ''} — в архиве новее: ${aUpdates.map((oStep) => `${oStep.title} ${oStep.version}`).join(', ')}`];
   else if (bEsmUp) o.install = ['done', `ЕСМ ${oEsm.version || ''}`.trim() + (bLeft ? ' — в архиве есть что доустановить' : '')];
   else if (oJob?.state === 'failed') o.install = ['failed', oJob.error || 'установка не завершена'];
@@ -109,12 +133,16 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
 
   // 3. ККТ производителя: добавлена на сервер кассы (Штрих-М — через
   // драйвер Посцентра), и ЕСМ её видит.
+  // Вики — через КОМ-прокси: его служба должна работать.
   const sPort = sPiotPortProblem(oEsm, oVendor.id);
+  const bProxyDown = oVendor.id === 'viki' && oProxy && !oProxy.active;
   if (oDevice && bMine(oDevice) && oEsm?.kkt) o.kkt = ['done', `${oDevice.name}, ЗН ${oEsm.kkt.serial}`];
   else if (oFind.busy) o.kkt = ['busy', `ищу ${oVendor.kkt}`];
+  else if (bProxyDown && bEsmUp) o.kkt = ['failed', 'служба КОМ-прокси не запущена'];
   else if (sPort && bEsmUp) o.kkt = ['failed', sPort];
   else if (oDevice && bMine(oDevice) && bEsmUp) {
-    o.kkt = ['failed', oDevice.isActive ? 'ЕСМ не видит эту ККТ' : 'ККТ не подключена к серверу кассы'];
+    o.kkt = ['failed', !oDevice.isActive ? 'ККТ не подключена к серверу кассы'
+      : oVendor.id === 'viki' ? `ЕСМ не видит эту ККТ — ЕСМ работает с Вики на прошивке ${S_VIKI_MIN_FIRMWARE} и новее` : 'ЕСМ не видит эту ККТ'];
   } else o.kkt = ['todo', ''];
 
   // 4. Смена: открыта; закрыта, но ТС ПИоТ уже зарегистрирован, — откроет кассир.

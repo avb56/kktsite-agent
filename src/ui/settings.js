@@ -3,8 +3,16 @@
 // activate/deactivateDevice, utils/mapping, settings), поэтому всё, что
 // делается здесь, можно сделать и curl-ом.
 
-import { aWizardSteps, bPinstBusy, sDefaultVendor, sEsmShiftState, sLmStatusText, sPiotPortProblem } from './wizard.js';
+import { aWizardSteps, bPinstBusy, S_VIKI_MIN_FIRMWARE, sDefaultVendor, sEsmShiftState, sLmStatusText, sPiotPortProblem } from './wizard.js';
 import { A_KKT_VENDORS, bPiotDevice, oKktVendor, sDeviceVendor, sVendorOfPack } from './vendors.js';
+
+// Порт КОМ-прокси для агента — один на ПК, не от выбранной ККТ: запоминаем из
+// любого ответа agentEsm. Иначе выбор ККТ для ЕСМ (по этому порту) и ответ ЕСМ
+// (по выбранной ККТ) гоняли друг друга по кругу, и мастер не рисовался.
+let sComproxyKktPort = '';
+
+/** ККТ годится для ЕСМ производителя (vendors.js); Вики — на порту КОМ-прокси. */
+const bPiotKkt = (sVendor, oDevice) => bPiotDevice(sVendor, oDevice, sComproxyKktPort);
 
 const S_API = '/api/v2/';
 const N_REFRESH_MS = 3000;
@@ -1364,7 +1372,7 @@ function fEsmFillDevices() {
   // производителя (Штрих-М — через драйвер Посцентра), иначе любого, кого мастер умеет.
   const sVendor = sWizVendor();
   sWizVendorShown = sVendor;
-  const bGood = (o) => bPiotDevice(sVendor, o);
+  const bGood = (o) => bPiotKkt(sVendor, o);
   // Подключённые — первыми: ЕСМ видит только их.
   const aGood = aDevices.filter(bGood).sort((oA, oB) => Number(oB.isActive) - Number(oA.isActive));
   const oDefault = aGood.find((o) => o.isDefault) ?? aGood[0] ?? aDevices.find((o) => o.isDefault) ?? aDevices[0];
@@ -1390,6 +1398,7 @@ let nEsmTimer = 0;
 
 function fRenderEsm(oState) {
   oEsm = oState;
+  if (oState && 'comproxy' in oState) sComproxyKktPort = oState.comproxy?.kktPort || '';
   const aRows = [];
   let sState;
   let bError = false;
@@ -1754,7 +1763,7 @@ function sWizVendor() {
   if (oKktVendor(sWizVendorPicked)?.piot) return sWizVendorPicked;
   // ККТ — подключённая: выбранная для ЕСМ, иначе любая, с которой мастер умеет работать.
   const oSelected = aDevices.find((o) => o.id === fEsmDeviceId() && o.isActive);
-  const oActive = oSelected || aDevices.find((o) => o.isActive && A_KKT_VENDORS.some((oV) => oV.piot && bPiotDevice(oV.id, o)));
+  const oActive = oSelected || aDevices.find((o) => o.isActive && A_KKT_VENDORS.some((oV) => oV.piot && bPiotKkt(oV.id, o)));
   return sDefaultVendor({ oEsm, oDevice: oActive, oPack: oPinst?.pack });
 }
 
@@ -1799,15 +1808,25 @@ function fWizardVendorChanged(sId) {
 const O_WIZ_MARK = { done: '✓', failed: '✗' };
 const oSpin = () => Object.assign(document.createElement('span'), { className: 'spin' });
 
+// Смена производителя перевыбирает ККТ для ЕСМ, а та — производителя: второй
+// раз подряд не перевыбираем, рисуем как есть (иначе — по кругу без отрисовки).
+let bWizVendorSync = false;
+
 function fRenderWizard() {
   const sVendor = sWizVendor();
   // Производитель по умолчанию сменился (ЕСМ увидел ККТ) — ККТ для ЕСМ и архив под него.
-  if (sWizVendorShown && sVendor !== sWizVendorShown) {
-    fWizardVendorChanged(sVendor);
+  if (sWizVendorShown && sVendor !== sWizVendorShown && !bWizVendorSync) {
+    bWizVendorSync = true;
+    try {
+      fWizardVendorChanged(sVendor);
+    } finally {
+      bWizVendorSync = false;
+    }
     return;
   }
+  sWizVendorShown = sVendor;
   fRenderWizardVendors();
-  const bDriver = sVendor !== 'shtrih' || !sWizardShtrihDriverProblem();
+  const bDriver = sVendor === 'shtrih' ? !sWizardShtrihDriverProblem() : sVendor === 'viki' ? Boolean(oEsm?.comproxy?.installed) : true;
   const aSteps = aWizardSteps({ oPinst, oEsm, aDevices, sDeviceId: fEsmDeviceId(), oFind: oWizFind, sVendor, bDriver });
   // Перешли к другому шагу — свёрнутое руками снова раскрывается само.
   const sCurrent = aSteps.find((o) => o.state !== 'done')?.id || '';
@@ -1831,7 +1850,7 @@ function fRenderWizard() {
     oHead.setAttribute('aria-expanded', String(bOpen));
   });
   // Дошли до ККТ, а для ЕСМ не выбрана ККТ этого производителя — сразу ищем.
-  if (sWizCurrent === 'kkt' && !bPiotDevice(sVendor, aDevices.find((o) => o.id === fEsmDeviceId())) && !oWizFind.busy && !oWizFind.done) pWizardFindKkt();
+  if (sWizCurrent === 'kkt' && sVendor !== 'viki' && !bPiotKkt(sVendor, aDevices.find((o) => o.id === fEsmDeviceId())) && !oWizFind.busy && !oWizFind.done) pWizardFindKkt();
   fRenderWizardKkt();
 }
 
@@ -1850,6 +1869,12 @@ function fWizardToggle(oHead) {
  * этого компьютера — tcp; VCOM — serial): ЕСМ видит Штрих только через драйвер.
  */
 function aWizardFound(sVendor) {
+  // Вики: физический порт держит КОМ-прокси — искать нечего, агент подключается к его порту.
+  if (sVendor === 'viki') {
+    const oProxy = oEsm?.comproxy;
+    if (!oProxy?.kktPort) return [];
+    return [{ description: `Вики через КОМ-прокси (ККТ — ${oProxy.physicalPort || 'порт из ComProxy.ini'})`, found: { name: 'Вики Принт' }, conn: { port: 'com', com: oProxy.kktPort, baudRate: 57600 } }];
+  }
   if (sVendor === 'shtrih') {
     const mOut = new Map();
     for (const o of oWizFind.found) {
@@ -1872,6 +1897,21 @@ function oWizardShtrihElsewhere() {
   return (oSelected && aShtrih.includes(oSelected)) ? oSelected : aShtrih[0] || null;
 }
 
+/** Вики уже добавлена, но не на порту КОМ-прокси (напрямую): её — перевести (а не добавлять вторую). */
+function oWizardVikiElsewhere() {
+  const sPort = oEsm?.comproxy?.kktPort;
+  if (!sPort) return null;
+  const oSelected = aDevices.find((o) => o.id === fEsmDeviceId());
+  const aViki = aDevices.filter((o) => sDeviceVendor(o) === 'viki' && !bPiotKkt('viki', o));
+  return (oSelected && aViki.includes(oSelected)) ? oSelected : aViki[0] || null;
+}
+
+/** КОМ-прокси не поставлен — текст ('' — стоит). */
+function sWizardComproxyProblem() {
+  if (oEsm?.comproxy?.installed) return '';
+  return 'КОМ-прокси Кристалла не установлен: его ставит шаг «Установка» (из архива ЕСП для Вики Принт) — ЕСМ видит Вики только через него.';
+}
+
 /** Драйвер Посцентра не загружен — текст ('' — загружен). */
 function sWizardShtrihDriverProblem() {
   if (oServerInfo.shtrihDriverPath && !oServerInfo.shtrihDriverError) return '';
@@ -1887,14 +1927,16 @@ function fRenderWizardKkt() {
   const oState = $('wiz-kkt-state');
   let bError = false;
   let sAdd = 'Подключить';
-  const bHave = Boolean(oDevice && bPiotDevice(sVendor, oDevice));
-  const oMove = sVendor === 'shtrih' && !bHave ? oWizardShtrihElsewhere() : null;
-  const sDriver = sVendor === 'shtrih' ? sWizardShtrihDriverProblem() : '';
+  const bHave = Boolean(oDevice && bPiotKkt(sVendor, oDevice));
+  const oMove = bHave ? null : sVendor === 'shtrih' ? oWizardShtrihElsewhere() : sVendor === 'viki' ? oWizardVikiElsewhere() : null;
+  const sDriver = sVendor === 'shtrih' ? sWizardShtrihDriverProblem() : sVendor === 'viki' ? sWizardComproxyProblem() : '';
   const sPort = sPiotPortProblem(oEsm, sVendor);
   if (bHave) {
     if (oEsm?.kkt) oState.textContent = `ККТ «${oDevice.name}» подключена, ЕСМ её видит: ${oEsm.kkt.model}, ЗН ${oEsm.kkt.serial}.`;
     else {
       oState.textContent = sPort ? `${sPort[0].toUpperCase()}${sPort.slice(1)}.`
+        : oDevice.isActive && sVendor === 'viki' && oEsm?.comproxy && !oEsm.comproxy.active ? 'Служба КОМ-прокси не запущена — запустите её (Linux: sudo systemctl start kktsite-comproxy-ports kktsite-comproxy; Windows: служба ComProxy).'
+        : oDevice.isActive && sVendor === 'viki' ? `Сервер кассы работает с «${oDevice.name}» через КОМ-прокси, но ЕСМ её не видит. ЕСМ работает с Вики на прошивке ${S_VIKI_MIN_FIRMWARE} и новее (инструкция АО «ЕСП»): прошивку ККТ видно на вкладке «ККТ». Другие причины — в журнале КОМ-прокси (logs/dkktAgent.log в его каталоге).`
         : oDevice.isActive ? (sDriver || $('esm-state').textContent)
         : `ККТ «${oDevice.name}» добавлена, но не подключена${oDevice.lastError ? `: ${oDevice.lastError}` : ''}. Нажмите «Подключить»; не выходит — проверьте кабель и питание, или что ККТ не занята другой программой.`;
       bError = true;
@@ -1902,6 +1944,9 @@ function fRenderWizardKkt() {
   } else if (sDriver) {
     oState.textContent = sDriver;
     bError = true;
+  } else if (oMove && sVendor === 'viki') {
+    oState.textContent = `ККТ «${oMove.name}» подключена к серверу кассы напрямую — ЕСМ видит Вики только через КОМ-прокси: он держит ККТ (${oEsm.comproxy.physicalPort || 'порт из ComProxy.ini'}), сервер кассы работает с ней через его порт ${oEsm.comproxy.kktPort}. Переведите её на КОМ-прокси.`;
+    sAdd = 'Перевести на КОМ-прокси';
   } else if (oMove) {
     oState.textContent = `ККТ «${oMove.name}» добавлена с другим каналом связи — ЕСМ видит Штрих-М только через драйвер Посцентра. Переведите её на драйвер (адрес найдётся сам).`;
     sAdd = 'Перевести на драйвер Посцентра';
@@ -1915,6 +1960,8 @@ function fRenderWizardKkt() {
       ? 'Свободный Штрих-М не найден: ККТ должна быть в сети USB через сеть этого компьютера (RNDIS) или на COM-порту в режиме VCOM. Проверьте кабель и питание, затем «Искать снова»; иначе — «Другое подключение…».'
       : 'ККТ АТОЛ не найдена по USB — проверьте, что она включена и подключена кабелем, затем нажмите «Искать снова». ККТ на COM-порту или в сети — «Другое подключение…».';
     bError = true;
+  } else if (aNew.length === 1 && sVendor === 'viki') {
+    oState.textContent = `${aNew[0].description}: добавьте её в сервер кассы на порту КОМ-прокси ${oEsm.comproxy.kktPort}.`;
   } else if (aNew.length === 1) {
     oState.textContent = `Найдена ${oVendor.kkt}: ${aNew[0].description}${sVendor === 'shtrih' ? ' — подключится через драйвер Посцентра' : ''}.`;
   } else if (aNew.length > 1) {
@@ -1933,7 +1980,7 @@ function fRenderWizardKkt() {
   }) : []));
   $('wiz-kkt-add').textContent = sAdd;
   $('wiz-kkt-add').hidden = bHave ? oDevice.isActive : (Boolean(sDriver) || (!oMove && !aNew.length));
-  $('wiz-kkt-find').hidden = bHave || Boolean(oMove) || Boolean(sDriver);
+  $('wiz-kkt-find').hidden = bHave || Boolean(oMove) || Boolean(sDriver) || sVendor === 'viki';
   $('wiz-kkt-find').disabled = oWizFind.busy;
 }
 
@@ -1975,8 +2022,31 @@ async function pWizardAddKkt(oButton) {
   const sVendor = sWizVendor();
   const oDevice = aDevices.find((o) => o.id === fEsmDeviceId());
   // Уже добавлена, но не подключена — только подключить.
-  if (oDevice && bPiotDevice(sVendor, oDevice)) {
+  if (oDevice && bPiotKkt(sVendor, oDevice)) {
     await pWizardActivate(oButton, oDevice, `ККТ «${oDevice.name}» подключена`);
+    return;
+  }
+  // Вики напрямую — перевести на порт КОМ-прокси: отключить (отпустить порт ККТ — его ждёт КОМ-прокси), сменить порт, подключить.
+  const oViki = sVendor === 'viki' ? oWizardVikiElsewhere() : null;
+  if (oViki) {
+    const oProxy = oEsm.comproxy;
+    if (!await pConfirm(`Перевести ККТ «${oViki.name}» на КОМ-прокси? Сервер кассы отпустит порт ККТ${oProxy.physicalPort ? ` (${oProxy.physicalPort})` : ''} — его займёт КОМ-прокси, а сам будет работать с ККТ через порт ${oProxy.kktPort}. ККТ на минуту отключится.`, 'Перевести')) return;
+    fButtonBusy(oButton, true);
+    try {
+      if (oViki.isActive) await pApi('POST', `deactivateDevice?deviceID=${encodeURIComponent(oViki.id)}`);
+      await pApi('PUT', `devices/${encodeURIComponent(oViki.id)}`, {
+        id: oViki.id, name: oViki.name, connectionSettings: { ...oViki.connectionSettings, port: 'com', com: oProxy.kktPort },
+      });
+      if (fEsmDeviceId() !== oViki.id) await pApi('POST', `setDefaultDevice?deviceID=${encodeURIComponent(oViki.id)}`).catch(() => {});
+      // КОМ-прокси пробует открыть порт ККТ раз в 2 с.
+      await new Promise((f) => setTimeout(f, 3000));
+    } catch (oError) {
+      oNotify.error(oError.message);
+      fButtonBusy(oButton, false);
+      await pRefreshDevices().catch(() => {});
+      return;
+    }
+    await pWizardActivate(oButton, oViki, `ККТ «${oViki.name}» подключена через КОМ-прокси`);
     return;
   }
   // Штрих-М с другим каналом — перевести на драйвер: отключить, сменить порт, подключить.

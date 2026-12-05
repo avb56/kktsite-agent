@@ -7,7 +7,8 @@
 // (piot-pack.js); piot — мастер ТС ПИоТ умеет ставить и настраивать ЕСМ для
 // этой ККТ; esmDriver — как ЕСМ называет драйвер (dkktList: manufacturer);
 // espName — производитель в кабинете ЕСП («Скачать ПО»): как name; у Вики
-// там два варианта — нужен с ComProxy.
+// там два варианта — нужен с ComProxy. driverTitle — что ставит шаг
+// «Установка» кроме ЕСМ (у Вики — КОМ-прокси с модулем ЕСП DkktAgent).
 
 export const A_KKT_VENDORS = [
   {
@@ -19,8 +20,8 @@ export const A_KKT_VENDORS = [
     driverTitle: 'Драйвер ККТ Посцентр (fr_drv_ng)', espName: 'POScenter (Штрих-М)',
   },
   {
-    id: 'viki', name: 'Вики Принт', pack: 'viki', piot: false, kkt: 'ККТ Вики', esmDriver: /вики|дримкас|кристалл/i,
-    driverTitle: 'Драйвер ККТ Вики', espName: 'Вики Принт (ComProxy)',
+    id: 'viki', name: 'Вики Принт', pack: 'viki', piot: true, kkt: 'ККТ Вики', esmDriver: /вики|дримкас|кристалл|pirit|пирит/i,
+    driverTitle: 'КОМ-прокси Кристалла', espName: 'Вики Принт (ComProxy)',
   },
 ];
 
@@ -36,11 +37,13 @@ export function sDeviceVendor(oDevice) {
 /**
  * ККТ годится для ЕСМ этого производителя: Атол — любая; Штрих-М — только
  * через драйвер Посцентра (port 'driver'): его модуль ТС ПИоТ (:4042) и есть
- * связь ЕСМ с ККТ (README, «ТС ПИоТ и ККТ»).
+ * связь ЕСМ с ККТ (README, «ТС ПИоТ и ККТ»); Вики — только через КОМ-прокси
+ * Кристалла: на его порту для агента sComproxyPort (agentEsm → comproxy.kktPort).
  */
-export function bPiotDevice(sVendor, oDevice) {
+export function bPiotDevice(sVendor, oDevice, sComproxyPort = '') {
   if (sDeviceVendor(oDevice) !== sVendor) return false;
   if (sVendor === 'shtrih') return oDevice.connectionSettings.port === 'driver';
+  if (sVendor === 'viki') return Boolean(sComproxyPort) && oDevice.connectionSettings.port === 'com' && oDevice.connectionSettings.com === sComproxyPort;
   return true;
 }
 

@@ -23,6 +23,7 @@
 //            служба ComProxySrv (procrun) — шаги install.cmd (сам он ждёт
 //            нажатия клавиши).
 
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 import { nCompareDotted } from './piot-pack.js';
@@ -180,4 +181,50 @@ export function sLinuxInstaller(aNames, sArch = process.arch) {
   // JRE в архиве — только x86: на ARM КОМ-прокси не запустится.
   const rRe = { x64: r64, ia32: r32 }[sArch];
   return (rRe && aNames.find((s) => rRe.test(s))) || '';
+}
+
+// ——— состояние для мастера (agentEsm → comproxy) ———
+
+/** Настройки из ComProxy.ini: { ключ: значение }. */
+export function oParseIni(sText) {
+  const o = {};
+  for (const sLine of String(sText).split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$/.exec(sLine);
+    if (m && !sLine.trim().startsWith('#')) o[m[1]] = m[2];
+  }
+  return o;
+}
+
+/** Имя службы КОМ-прокси на Windows (install.cmd: ComProxySrv.exe install ComProxy). */
+export const S_WIN_SERVICE = 'ComProxy';
+
+const pExecOut = (sFile, aArgs) => new Promise((fDone) => {
+  execFile(sFile, aArgs, { timeout: 10000, windowsHide: true, encoding: 'utf8' }, (oError, sOut) => fDone(String(sOut || '')));
+});
+
+/** Служба КОМ-прокси запущена. */
+export async function pComproxyActive(sPlatform = process.platform) {
+  if (sPlatform === 'win32') return /STATE\s*:\s*4\b/.test(await pExecOut('sc.exe', ['query', S_WIN_SERVICE]));
+  if (sPlatform === 'linux') return (await pExecOut('systemctl', ['is-active', S_UNIT])).trim() === 'active';
+  return false;
+}
+
+/**
+ * КОМ-прокси на этом ПК: { installed, active, version, kktPort, physicalPort }.
+ * kktPort — конец пары для агента (virtual_port_out), physicalPort — ККТ.
+ * Не стоит — null.
+ */
+export async function pComproxyState({ sPlatform = process.platform } = {}) {
+  const sDir = sComproxyDir(sPlatform);
+  const fJoin = sPlatform === 'win32' ? win32.join : posix.join;
+  if (!existsSync(fJoin(sDir, 'ComProxy.jar'))) return null;
+  let oIni = {};
+  try { oIni = oParseIni(readFileSync(fJoin(sDir, 'ComProxy.ini'), 'utf8')); } catch { /* нет доступа */ }
+  return {
+    installed: true,
+    active: await pComproxyActive(sPlatform),
+    version: vComproxyVersion({ sPlatform, sDir }),
+    kktPort: oIni.virtual_port_out || '',
+    physicalPort: oIni.physical_port || '',
+  };
 }

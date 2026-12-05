@@ -1,6 +1,7 @@
 // Кто слушает порт ТС ПИоТ драйвера ККТ (:4042). Его поднимает модуль ТС ПИоТ
-// драйвера Посцентра в процессе агента — и служба АТОЛ для ЕСМ
-// (atol-grpc-service); вдвоём им не ужиться: ЕСМ увидит ту ККТ, чья служба
+// драйвера Посцентра в процессе агента, служба АТОЛ для ЕСМ
+// (atol-grpc-service) и DkktAgent в КОМ-прокси Кристалла (Вики; Windows —
+// процесс ComProxySrv.exe); вдвоём им не ужиться: ЕСМ увидит ту ККТ, чья служба
 // заняла порт первой. Мастер ТС ПИоТ только предупреждает — службу АТОЛ сам не
 // выключает.
 
@@ -58,8 +59,10 @@ export async function pPiotPortHolder({ nPort = N_PIOT_PORT, sPlatform = process
       }
     } catch { return { state: 'unknown', name: '' }; }
     if (aInodes.some((s) => aMine.has(s))) return { state: 'self', name: '' };
+    // Чей — по службам: процесс root не прочитать от пользователя агента.
     const bAtol = (await pExec('systemctl', ['is-active', 'atol-grpc-service'])).trim() === 'active';
-    return { state: 'other', name: bAtol ? 'atol-grpc-service' : '' };
+    const bComproxy = !bAtol && (await pExec('systemctl', ['is-active', 'kktsite-comproxy'])).trim() === 'active';
+    return { state: 'other', name: bAtol ? 'atol-grpc-service' : bComproxy ? 'kktsite-comproxy' : '' };
   }
   if (sPlatform === 'win32') {
     const nPid = nNetstatPid(await pExec('netstat', ['-ano', '-p', 'TCP']), nPort);

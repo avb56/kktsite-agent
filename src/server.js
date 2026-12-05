@@ -53,6 +53,7 @@ import { AgentError, Device } from './device.js';
 import { oDriverInfo } from './driver.js';
 import { oShtrihDriverInfo } from './shtrih-drv.js';
 import { pPiotPortHolder } from './port-holder.js';
+import { pComproxyState } from './comproxy.js';
 import { oMapping } from './mapping.js';
 import { oPolicyAccess, oPutPolicyAccess, pPortList, pFindKkt, pShtrihSwitch, pShtrihSetSocks } from './core.js';
 import { bSamePort } from './serial-id.js';
@@ -484,8 +485,12 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
       const oDevice = sMethod === 'GET' && !sDeviceId && !oRegistry.aList().length ? null : oRegistry.oGet(sDeviceId);
       const sSerial = oDevice ? await pDeviceSerial(oDevice) : '';
       // Драйвер Посцентра загружен — его модулю ТС ПИоТ нужен :4042: занят чужим (служба АТОЛ) — мастер предупредит.
-      const pPiotPort = async () => (oShtrihDriverInfo().loaded ? pPiotPortHolder() : null);
-      const pState = async () => ({ ...await pEsmState(sSerial), deviceSerial: sSerial, piotTarget: sPiotTarget(), shift: oDevice ? await pDeviceShift(oDevice) : null, piotPort: await pPiotPort() });
+      // КОМ-прокси (Вики): :4042 — его DkktAgent; занят модулем Посцентра в агенте или службой АТОЛ — тоже.
+      const pState = async () => {
+        const oComproxy = await pComproxyState().catch(() => null);
+        const bPort = oShtrihDriverInfo().loaded || Boolean(oComproxy);
+        return { ...await pEsmState(sSerial), deviceSerial: sSerial, piotTarget: sPiotTarget(), shift: oDevice ? await pDeviceShift(oDevice) : null, piotPort: bPort ? await pPiotPortHolder() : null, comproxy: oComproxy };
+      };
       if (sMethod === 'GET') return fSend(oRes, 200, await pState());
       if (sMethod === 'POST') {
         const oBody = await pReadJson(oReq);
