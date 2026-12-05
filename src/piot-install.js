@@ -215,7 +215,8 @@ export function aPiotPlan(oPack, oHave, { sLmFile = '' } = {}) {
         sNote = `обновление с ${vHave}`;
       }
     }
-    aSteps.push({ id: sId, title: sTitle + sExtra, version: sNeed, action: sAction, note: sNote });
+    // update — стоит старее: шаг мастера «Установка» становится «Обновлением».
+    aSteps.push({ id: sId, title: sTitle + sExtra, version: sNeed, action: sAction, note: sNote, ...(sAction === 'install' && vHave ? { update: true } : {}) });
   };
   // Драйвер: та же версия, но без службы для ЕСМ (обычный драйвер АТОЛ) —
   // переставить: компонент «Интеграционные компоненты для ЕСМ» нужен ЕСМ.

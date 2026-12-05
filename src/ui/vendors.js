@@ -1,25 +1,26 @@
 // Производители ККТ — одна таблица для страницы и сервера: из неё строятся
-// список «ККТ» в окне добавления ККТ и «Производитель ККТ» в мастере ТС ПИоТ
+// список «ККТ» в окне добавления ККТ и «Модель ККТ» в мастере ТС ПИоТ
 // (settings.js), по ней же сервер понимает, для кого архив ЕСП (piot-pack.js).
 // Без DOM — проверяется тестами (test/wizard.test.js).
 //
 // id — как vendor в окне ККТ; pack — производитель в архиве ЕСП
 // (piot-pack.js); piot — мастер ТС ПИоТ умеет ставить и настраивать ЕСМ для
 // этой ККТ; esmDriver — как ЕСМ называет драйвер (dkktList: manufacturer);
-// espName — производитель в кабинете ЕСП («Скачать ПО»).
+// espName — производитель в кабинете ЕСП («Скачать ПО»): как name; у Вики
+// там два варианта — нужен с ComProxy.
 
 export const A_KKT_VENDORS = [
   {
     id: 'atol', name: 'Атол', pack: 'atol', piot: true, kkt: 'ККТ Атол', esmDriver: /атол/i,
-    driverTitle: 'Драйвер ККТ АТОЛ', espName: 'АТОЛ',
+    driverTitle: 'Драйвер ККТ АТОЛ', espName: 'Атол',
   },
   {
-    id: 'shtrih', name: 'Штрих-М (Посцентр)', pack: 'poscenter', piot: true, kkt: 'ККТ Штрих-М', esmDriver: /посцентр|poscenter/i,
-    driverTitle: 'Драйвер ККТ Посцентр (fr_drv_ng)', espName: 'Штрих-М (POScenter)',
+    id: 'shtrih', name: 'POScenter (Штрих-М)', pack: 'poscenter', piot: true, kkt: 'ККТ Штрих-М', esmDriver: /посцентр|poscenter/i,
+    driverTitle: 'Драйвер ККТ Посцентр (fr_drv_ng)', espName: 'POScenter (Штрих-М)',
   },
   {
-    id: 'viki', name: 'Вики', pack: 'viki', piot: false, kkt: 'ККТ Вики', esmDriver: /вики|дримкас|кристалл/i,
-    driverTitle: 'Драйвер ККТ Вики', espName: 'Вики',
+    id: 'viki', name: 'Вики Принт', pack: 'viki', piot: false, kkt: 'ККТ Вики', esmDriver: /вики|дримкас|кристалл/i,
+    driverTitle: 'Драйвер ККТ Вики', espName: 'Вики Принт (ComProxy)',
   },
 ];
 

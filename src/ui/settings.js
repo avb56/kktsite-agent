@@ -1491,6 +1491,9 @@ async function pEsmAction(oButton, oBody, sDone) {
 let oPinst = null; // последнее состояние agentPiotInstall
 let nPinstTimer = 0;
 let bPinstWasRunning = false;
+// Архив выбрали или загрузили руками — раскрыть следующий шаг, если из архива есть что ставить
+// (ЕСМ стоит — шаг «Установка» пройден и свёрнут; обновление иначе не найти).
+let bPinstPicked = false;
 const O_PINST_MARK = { install: '+', skip: '✓', done: '✓', failed: '✗' };
 const sPinstTime = (s) => (s ? new Date(s).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }) : '');
 
@@ -1572,9 +1575,16 @@ function fRenderPinst(o) {
   $('pinst-driver-terms').textContent = o.pack?.vendor === 'poscenter' ? 'условия драйвера Посцентра (fr_drv_ng),'
     : 'лицензия драйвера ККТ АТОЛ (принимается в его установщике),';
   $('pinst-run-row').hidden = !(bCanInstall && o.platform === 'windows');
+  // ЕСМ уже стоит, а в архиве новее — «Обновить» (шаг мастера — «Обновление»).
+  const bUpdate = Boolean(oEsm?.available) && o.plan.some((oStep) => oStep.action === 'install' && oStep.update);
+  $('pinst-run').textContent = bUpdate ? 'Обновить' : 'Установить';
   $('pinst-run').disabled = !bConsent;
   $('pinst-command-row').hidden = !(bCanInstall && bConsent && o.platform === 'linux' && o.command);
   $('pinst-command').textContent = o.command || '';
+  if (bPinstPicked && !bBusy) {
+    bPinstPicked = false;
+    if (bLeft && o.pack && !o.pack.error) sWizOpen.add('install');
+  }
   $('pinst-log-box').hidden = !o.log;
   $('pinst-log').textContent = o.log || '';
   if (bBusy || oJob?.state === 'failed') $('pinst-log-box').open = true;
@@ -1680,6 +1690,7 @@ async function pPinstFile(oInput) {
     const { path } = await pPinstUpload(oFile);
     oPinst = null;
     const o = await pApi('GET', `agentPiotInstall?pack=${encodeURIComponent(path)}`);
+    bPinstPicked = true;
     fRenderPinst(o);
     oNotify.success(`Архив ${oFile.name} загружен`);
   } catch (oError) {
@@ -1697,7 +1708,7 @@ const sWizOpen = new Set(); // пройденные шаги, раскрытые
 const sWizClosed = new Set(); // текущий или с ошибкой, свёрнутый щелчком
 let sWizCurrent = '';
 const oWizFind = { busy: false, done: false, found: [], error: '' }; // поиск ККТ производителя
-// Производитель ККТ мастера: выбранный руками — в браузере; нет — по ЕСМ, ККТ, архиву (sDefaultVendor).
+// Модель (производитель) ККТ мастера: выбранная руками — в браузере; нет — по ЕСМ, ККТ, архиву (sDefaultVendor).
 const S_WIZ_VENDOR_KEY = 'kktsite-agent.wizVendor';
 let sWizVendorPicked = '';
 try { sWizVendorPicked = localStorage.getItem(S_WIZ_VENDOR_KEY) || ''; } catch { /* без хранилища — по умолчанию */ }
@@ -1710,7 +1721,7 @@ function sWizVendor() {
   return sDefaultVendor({ oEsm, oDevice: oActive, oPack: oPinst?.pack });
 }
 
-/** Список «Производитель ККТ»: кого мастер умеет — выбираемы, остальные — «скоро». */
+/** Список «Модель ККТ»: кого мастер умеет — выбираемы, остальные — «скоро». */
 function fRenderWizardVendors() {
   const oSelect = $('wiz-vendor');
   const sNow = sWizVendor();
@@ -2166,7 +2177,7 @@ async function pStart() {
       { action: 'lm', login: $('esm-lm-login').value.trim(), password: $('esm-lm-password').value }, 'Учётная запись ЛМ ЧЗ сохранена');
   });
   $('pinst-refresh').addEventListener('click', (oEvent) => pLoadPinst(oEvent.currentTarget));
-  $('pinst-pack').addEventListener('change', () => pLoadPinst());
+  $('pinst-pack').addEventListener('change', () => { bPinstPicked = true; pLoadPinst(); });
   $('pinst-run').addEventListener('click', (oEvent) => pPinstRun(oEvent.currentTarget));
   $('pinst-upload').addEventListener('click', () => $('pinst-file').click());
   $('pinst-file').addEventListener('change', (oEvent) => pPinstFile(oEvent.currentTarget));

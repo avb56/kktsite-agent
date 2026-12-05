@@ -130,3 +130,11 @@ test('кто держит :4042 — разбор /proc/net/tcp и netstat -ano',
   assert.equal(nNetstatPid(sNetstat, 4042), 2236);
   assert.equal(nNetstatPid(sNetstat, 4041), 0);
 });
+
+test('мастер: ЕСМ стоит, в выбранном архиве новее — шаг «Обновление» с тем, что обновится', () => {
+  const oPinst = { pack: oPack, plan: [{ id: 'esm', title: 'ЕСМ', version: '1.6.4.4', action: 'install', update: true }, { id: 'lm', action: 'skip' }] };
+  const oStep = aWizardSteps({ oPinst, oEsm: oEsmBase }).find((o) => o.id === 'install');
+  assert.deepEqual(oStep, { id: 'install', title: 'Обновление', state: 'done', summary: 'ЕСМ 1.6.3.0 — в архиве новее: ЕСМ 1.6.4.4' });
+  const oNew = aWizardSteps({ oPinst: { pack: oPack, plan: [{ id: 'lm', action: 'install' }] }, oEsm: oEsmBase }).find((o) => o.id === 'install');
+  assert.equal(oNew.title, 'Установка', 'доставить недостающее — не обновление');
+});

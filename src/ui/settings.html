@@ -141,23 +141,21 @@
       <p class="muted">Сервер кассы установит и настроит «Единый сервисный модуль» по шагам: драйвер ККТ, ЕСМ,
         локальный модуль «Честного знака», подключение ККТ, смена, регистрация. Пройденные шаги отмечены ✓ — их
         можно раскрыть щелчком. Программы производителя ККТ и ЕСМ открывать не нужно.</p>
-      <div class="inline-form">
-        <label>Производитель ККТ
-          <select id="wiz-vendor"></select>
-        </label>
-      </div>
+      <label class="row-label">Модель ККТ
+        <select id="wiz-vendor"></select>
+      </label>
       <ol class="wizard" id="wiz">
         <li data-step="pack">
           <button type="button" class="wiz-head"><span class="wiz-mark"></span><span class="wiz-title"></span><span class="wiz-sum"></span></button>
           <div class="wiz-body">
             <p class="muted">Скачайте архив ЕСМ в <a href="https://lk.ao-esp.ru/" target="_blank" rel="noopener">личном
-              кабинете АО «ЕСП»</a>: «Скачать ПО» → «Фискальный регистратор» → «<span id="wiz-pack-vendor">АТОЛ</span>» → «Своё решение» → ваша система.
+              кабинете АО «ЕСП»</a>: «Скачать ПО» → «Фискальный регистратор» → «<span id="wiz-pack-vendor">Атол</span>» → «Собственное ПО» → ваша система (Windows или Linux).
               Сервер кассы найдёт его в «Загрузках» — или загрузите его кнопкой.</p>
             <div class="inline-form">
               <label>Архив
                 <select id="pinst-pack"></select>
               </label>
-              <button type="button" id="pinst-refresh">Обновить</button>
+              <button type="button" id="pinst-refresh">Найти в «Загрузках»</button>
               <button type="button" id="pinst-upload">Загрузить архив…</button>
               <input type="file" id="pinst-file" accept=".zip,application/zip" hidden>
             </div>

@@ -185,6 +185,8 @@ button.danger, button.danger-text { background: var(--err); border-color: var(--
 .copy-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
 .copy-row code { font-size: 14px; padding: 4px 8px; }
 
+label.row-label { flex-direction: row; align-items: center; gap: 8px; margin: 12px 0 4px; }
+label.row-label select { width: auto; }
 .inline-form { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
 .inline-form input, #settings-form input[type="number"] { width: 12em; }
 #settings-form label { align-items: flex-start; }

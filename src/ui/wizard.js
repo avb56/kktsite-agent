@@ -96,9 +96,13 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
   // 2. Установка: пройдена, когда ЕСМ отвечает. Обновление из архива
   // поновее — по желанию, шаг его не требует.
   const bLeft = Boolean(oPack) && (oPinst.plan || []).some((oStep) => oStep.action === 'install');
+  // В архиве новее того, что стоит, — шаг называется «Обновление», в строке — что обновится.
+  const aUpdates = oPack ? (oPinst.plan || []).filter((oStep) => oStep.action === 'install' && oStep.update) : [];
+  const bUpdate = bEsmUp && aUpdates.length > 0;
   if (bBusy) o.install = ['busy', 'идёт установка'];
   else if (bEsmUp && !bDriver && oJob?.state === 'failed') o.install = ['failed', oJob.error || 'установка не завершена'];
   else if (bEsmUp && !bDriver) o.install = ['todo', `ЕСМ ${oEsm.version || ''} стоит, нет драйвера ${oVendor.driverTitle.replace(/^Драйвер ККТ /, '')}`];
+  else if (bUpdate) o.install = ['done', `ЕСМ ${oEsm.version || ''} — в архиве новее: ${aUpdates.map((oStep) => `${oStep.title} ${oStep.version}`).join(', ')}`];
   else if (bEsmUp) o.install = ['done', `ЕСМ ${oEsm.version || ''}`.trim() + (bLeft ? ' — в архиве есть что доустановить' : '')];
   else if (oJob?.state === 'failed') o.install = ['failed', oJob.error || 'установка не завершена'];
   else o.install = ['todo', ''];
@@ -141,7 +145,7 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
   o.piot = oInst && oEsm.piotUrl && oEsm.piotUrl === oEsm.piotTarget ? ['done', oEsm.piotUrl] : ['todo', ''];
 
   let bCurrent = false;
-  const O_TITLE = { kkt: oVendor.kkt };
+  const O_TITLE = { kkt: oVendor.kkt, ...(bUpdate && !bBusy ? { install: 'Обновление' } : {}) };
   return A_WIZARD_STEPS.map(([sId, sTitle0]) => {
     const sTitle = O_TITLE[sId] || sTitle0;
     let [sState, sSummary] = o[sId];

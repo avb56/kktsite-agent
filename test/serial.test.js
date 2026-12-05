@@ -92,3 +92,17 @@ test('остановка не ждёт подключения ККТ, котор
   assert.equal(await oRegistry.pWaitIdle(300), false);
   assert.ok(Date.now() - nAt < 1500);
 });
+
+test('Атол по USB: порты одного устройства — одна ККТ (Windows — по экземпляру USB без номера интерфейса)', async () => {
+  const { pFindKkt, sUsbGroup } = await import('../src/core.js');
+  assert.equal(sUsbGroup({ pnpId: 'USB\\VID_2912&PID_0005&MI_00\\6&1A2B3C&0&0000' }), 'win:6&1A2B3C&0');
+  assert.equal(sUsbGroup({ pnpId: 'USB\\VID_2912&PID_0005&MI_02\\6&1A2B3C&0&0002' }), 'win:6&1A2B3C&0');
+  assert.equal(sUsbGroup({ serialNumber: '00106106023823' }), '00106106023823');
+  fUseBinding({ list: async () => [
+    { path: 'COM5', vendorId: '2912', productId: '0005', serialNumber: '6&1A2B3C&0&0000', pnpId: 'USB\\VID_2912&PID_0005&MI_00\\6&1A2B3C&0&0000' },
+    { path: 'COM6', vendorId: '2912', productId: '0005', serialNumber: '6&1A2B3C&0&0002', pnpId: 'USB\\VID_2912&PID_0005&MI_02\\6&1A2B3C&0&0002' },
+    { path: 'COM9', vendorId: '2912', productId: '0005', serialNumber: '7&FFFF&0&0000', pnpId: 'USB\\VID_2912&PID_0005&MI_00\\7&FFFF&0&0000' },
+  ] });
+  const aAtol = (await pFindKkt()).filter((o) => o.model === 'atol');
+  assert.deepEqual(aAtol.map((o) => o.description), ['Атол по USB (COM5, COM6)', 'Атол по USB (COM9)']);
+});

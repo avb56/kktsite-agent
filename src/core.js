@@ -193,6 +193,18 @@ const O_KNOWN_PORTS = {
 };
 
 /**
+ * Одно USB-устройство для его портов. Linux и macOS: serialNumber — номер
+ * устройства, общий у интерфейсов. Windows: serialport отдаёт номер
+ * экземпляра интерфейса («6&1A2B3C&0&0000» у MI_00, «…&0002» у MI_02) — разный
+ * у портов одного АТОЛ; общий — экземпляр без последней части (05.12.2026:
+ * мастер показывал один АТОЛ двумя портами).
+ */
+export function sUsbGroup(o) {
+  const a = /^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}&MI_[0-9A-F]{2}\\(.+)&[0-9A-F]{4}$/i.exec(String(o.pnpId || ''));
+  return a ? `win:${a[1].toUpperCase()}` : String(o.serialNumber || '');
+}
+
+/**
  * COM-порты ПК: [{ key, path, description, model }]. key — значение настройки
  * com: на Windows номер (как у Web Requests), иначе путь; model — что за ККТ
  * по VID:PID (shtrih, viki, atol) или ''.
@@ -206,7 +218,7 @@ export async function pPortList() {
     const sMaker = [o.manufacturer, o.serialNumber].filter(Boolean).join(', ');
     // Порт только из реестра (виртуальный: ComProxy и т. п.) — с именем устройства.
     const sWhat = oKnown?.description || sMaker || (o.device ? `COM-порт (${o.device})` : 'COM-порт');
-    return { key: sKey, path: o.path, model: oKnown?.model || '', description: `${o.path} — ${sWhat}`, usbSerial: String(o.serialNumber || '') };
+    return { key: sKey, path: o.path, model: oKnown?.model || '', description: `${o.path} — ${sWhat}`, usbSerial: String(o.serialNumber || ''), usbGroup: sUsbGroup(o) };
   });
 }
 
@@ -580,18 +592,25 @@ function sLinuxUsbDevice(sPath) {
  */
 export async function pFindKkt(aHeld = []) {
   const aOut = [];
-  const oAtolSeen = new Set();
+  const mAtol = new Map(); // USB-устройство → запись
   for (const oPort of await pPortList()) {
     if (!oPort.model) continue;
     // Атол по USB — несколько портов (интерфейсов) у одной ККТ: одна запись
-    // на устройство (по USB-номеру), подключение — как USB, не COM.
+    // на устройство (sUsbGroup), подключение — как USB, не COM: какой порт
+    // рабочий, драйвер выбирает сам.
     if (oPort.model === 'atol') {
-      const sUsb = oPort.usbSerial || oPort.path;
-      if (oAtolSeen.has(sUsb)) continue;
-      oAtolSeen.add(sUsb);
+      const sUsb = oPort.usbGroup || oPort.path;
+      const oWas = mAtol.get(sUsb);
+      if (oWas) {
+        oWas.aPaths.push(oPort.path);
+        continue;
+      }
       const sUsbDevice = sLinuxUsbDevice(oPort.path);
-      aOut.push({ model: 'atol', channel: 'usb', com: oPort.key, ...(sUsbDevice ? { usbDevice: sUsbDevice } : {}),
-        description: `Атол по USB${oPort.usbSerial ? `, № USB ${oPort.usbSerial}` : ''} (${oPort.path})` });
+      const bNumber = oPort.usbSerial && !oPort.usbGroup.startsWith('win:');
+      const oItem = { model: 'atol', channel: 'usb', com: oPort.key, ...(sUsbDevice ? { usbDevice: sUsbDevice } : {}),
+        sHead: `Атол по USB${bNumber ? `, № USB ${oPort.usbSerial}` : ''}`, aPaths: [oPort.path] };
+      mAtol.set(sUsb, oItem);
+      aOut.push(oItem);
       continue;
     }
     const oItem = { model: oPort.model, channel: oPort.model === 'atol' ? 'usb' : 'vcom', com: oPort.key, description: oPort.description };
@@ -644,6 +663,11 @@ export async function pFindKkt(aHeld = []) {
       }
     }
     aOut.push(oItem);
+  }
+  for (const oItem of mAtol.values()) {
+    oItem.description = `${oItem.sHead} (${oItem.aPaths.join(', ')})`;
+    delete oItem.sHead;
+    delete oItem.aPaths;
   }
   return aOut;
 }
