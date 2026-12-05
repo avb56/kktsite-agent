@@ -25,6 +25,9 @@ export const A_KKT_VENDORS = [
   },
 ];
 
+/** Порт без «COM»: на Windows агент хранит и «11», и «COM11». */
+const sPortKey = (v) => String(v ?? '').replace(/^COM(\d+)$/i, '$1');
+
 export const oKktVendor = (sId) => A_KKT_VENDORS.find((o) => o.id === sId) || null;
 
 /** Производитель ККТ из списка агента: модель Атола — число, Штрих и Вики — строкой. */
@@ -43,7 +46,7 @@ export function sDeviceVendor(oDevice) {
 export function bPiotDevice(sVendor, oDevice, sComproxyPort = '') {
   if (sDeviceVendor(oDevice) !== sVendor) return false;
   if (sVendor === 'shtrih') return oDevice.connectionSettings.port === 'driver';
-  if (sVendor === 'viki') return Boolean(sComproxyPort) && oDevice.connectionSettings.port === 'com' && oDevice.connectionSettings.com === sComproxyPort;
+  if (sVendor === 'viki') return Boolean(sComproxyPort) && oDevice.connectionSettings.port === 'com' && sPortKey(oDevice.connectionSettings.com) === sPortKey(sComproxyPort);
   return true;
 }
 

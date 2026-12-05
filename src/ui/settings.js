@@ -1581,8 +1581,17 @@ function fRenderPinst(o) {
   // кнопки нет и команда не показана (в ней --accept-license).
   const bConsent = $('pinst-consent').checked;
   $('pinst-consent-row').hidden = !bCanInstall;
-  $('pinst-driver-terms').textContent = o.pack?.vendor === 'poscenter' ? 'условия драйвера Посцентра (fr_drv_ng),'
-    : 'лицензия драйвера ККТ АТОЛ (принимается в его установщике),';
+  // Вики: КОМ-прокси (и com0com на Windows) — с сайта Кристалла, на его условиях.
+  if (o.pack?.vendor === 'viki') {
+    const oLink = Object.assign(document.createElement('a'), {
+      href: 'https://crystals.ru/service/downloads/fiskalnyy-registrator-i-printer-chekov/kkt-pirit-2f/', target: '_blank', rel: 'noopener',
+      textContent: 'КОМ-прокси «Кристалл Сервис Интеграция»',
+    });
+    $('pinst-driver-terms').replaceChildren(oLink, o.platform === 'windows' ? ' (с драйвером виртуальных портов com0com),' : ',');
+  } else {
+    $('pinst-driver-terms').textContent = o.pack?.vendor === 'poscenter' ? 'условия драйвера Посцентра (fr_drv_ng),'
+      : 'лицензия драйвера ККТ АТОЛ (принимается в его установщике),';
+  }
   $('pinst-run-row').hidden = !(bCanInstall && o.platform === 'windows');
   // ЕСМ уже стоит, а в архиве новее — «Обновить» (шаг мастера — «Обновление»).
   const bUpdate = Boolean(oEsm?.available) && o.plan.some((oStep) => oStep.action === 'install' && oStep.update);

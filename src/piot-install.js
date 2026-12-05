@@ -44,6 +44,7 @@ import { aScriptPayload, aWriteEntries } from './untar.js';
 import {
   S_LINUX_DKKT, S_LINUX_KKT_END, S_LINUX_PROXY_END, S_PAGE as S_COMPROXY_PAGE, S_UNIT, S_UNIT_PORTS, S_VERSION_FILE as S_COMPROXY_VERSION,
   aVikiSerialById, oLinuxUnits, oPickComproxy, sComproxyDir, sComproxyIni, sKnownVersion, sLinuxInstaller, vComproxyVersion,
+  O_WIN_FILES, S_WIN_SERVICE, aFreeComPair, aWinServiceArgs, oParseIni,
 } from './comproxy.js';
 import { pDownload, pFetchText } from './update.js';
 import { oInstallLayout } from './layout.js';
@@ -374,9 +375,9 @@ async function pSha256(sFile) {
   return oHash.digest('hex');
 }
 
-async function pRunWindowsStep(oStep, sFile, fJobLog) {
+async function pRunWindowsStep(oStep, sFile, fJobLog, { sVendor = 'atol' } = {}) {
   fJobLog(`${basename(sFile)}: SHA-256 ${await pSha256(sFile)}`);
-  const aArgs = oStep.id === 'driver' ? ['/S', '/AcceptLicense'] : ['/S'];
+  const aArgs = oStep.id === 'driver' && sVendor === 'atol' ? ['/S', '/AcceptLicense'] : ['/S'];
   fJobLog(`${oStep.title}: ${basename(sFile)} ${aArgs.join(' ')}`);
   const { nCode } = await pRun(sFile, aArgs);
   if (nCode !== 0) {
@@ -621,6 +622,94 @@ async function pInstallComproxyLinux(oJob, oStep, sWork, fJobLog) {
   fJobLog(`${oStep.title}: службы ${S_UNIT_PORTS} и ${S_UNIT} запущены; агенту — порт ${S_LINUX_KKT_END}`);
 }
 
+/**
+ * Windows: DkktAgent.jar, который поставил esm-csi-dkkt-installer (Program
+ * Files\ESP\dkkt\pirit), — в каталог КОМ-прокси (инструкция ЕСП: «переместите
+ * в папку ComProxy», dkkt_lib_path).
+ */
+function fCopyDkktWindows(fJobLog, { oEnv = process.env } = {}) {
+  const aRoots = [oEnv.ProgramW6432, oEnv.ProgramFiles, oEnv['ProgramFiles(x86)']].filter(Boolean);
+  const sJar = aRoots.map((s) => join(s, 'ESP', 'dkkt', 'pirit', 'DkktAgent.jar')).find((s) => existsSync(s));
+  if (!sJar) throw new Error('установщик не положил DkktAgent.jar в Program Files\\ESP\\dkkt\\pirit');
+  const sDir = sComproxyDir('win32');
+  mkdirSync(sDir, { recursive: true });
+  copyFileSync(sJar, join(sDir, 'DkktAgent.jar'));
+  fJobLog(`DkktAgent.jar → ${sDir}`);
+}
+
+/** Порт Вики на Windows: из задания или единственная Вики по USB (VID:PID, core.js). */
+async function pVikiComWindows(sGiven) {
+  if (sGiven) return sGiven;
+  const { pPortList } = await import('./core.js');
+  return sVikiPhysicalPort('', (await pPortList()).filter((o) => o.model === 'viki').map((o) => o.path));
+}
+
+/**
+ * КОМ-прокси на Windows — шаги install.cmd Кристалла: файлы с переименованием
+ * в C:\ComProxy, JRE из jre.zip, com0com и пара портов (setupc), ComProxy.ini,
+ * служба ComProxy (procrun). Стоял — служба останавливается и ставится заново,
+ * пара портов прежняя.
+ */
+async function pInstallComproxyWindows(oJob, oStep, sWork, fJobLog) {
+  const sPhysical = await pVikiComWindows(oJob.vikiPort);
+  let sHtml = '';
+  try {
+    sHtml = await pFetchText(S_COMPROXY_PAGE);
+  } catch (oError) {
+    fJobLog(`Страница Кристалла не открылась (${oError.message}) — беру известную ссылку`, 'warn');
+  }
+  const oSrc = oPickComproxy(sHtml, 'windows');
+  const sZip = join(sWork, oSrc.name);
+  fJobLog(`${oStep.title}: загрузка ${oSrc.url}`);
+  const { nSize } = await pDownload(new URL(oSrc.url), sZip);
+  fJobLog(`${oSrc.name}: ${(nSize / 1048576).toFixed(1)} МБ, SHA-256 ${await pSha256(sZip)}`);
+  const sUnpack = join(sWork, 'comproxy');
+  await pExtractZip(sZip, sUnpack);
+  // Файлы — в корне архива или в одном каталоге.
+  const sCpJar = aListTree(sUnpack).find((s) => /(^|\/)CP\.jar$/i.test(s));
+  if (!sCpJar) throw new Error(`в ${oSrc.name} нет CP.jar`);
+  const sFrom = join(sUnpack, ...sCpJar.split('/').slice(0, -1));
+  const sDir = sComproxyDir('win32');
+  const bService = await pWindowsServiceExists(S_WIN_SERVICE);
+  let oOld = {};
+  try { oOld = oParseIni(readFileSync(join(sDir, 'ComProxy.ini'), 'utf8')); } catch { /* ставим впервые */ }
+  if (bService) {
+    await pRun('sc.exe', ['stop', S_WIN_SERVICE], { nTimeoutMs: 60e3 });
+    await new Promise((f) => setTimeout(f, 5000));
+    await pRun(join(sDir, 'ComProxySrv.exe'), ['delete', S_WIN_SERVICE], { nTimeoutMs: 60e3 });
+  }
+  mkdirSync(join(sDir, 'logs'), { recursive: true });
+  for (const [sName, sTo] of Object.entries(O_WIN_FILES)) {
+    if (existsSync(join(sFrom, sName))) copyFileSync(join(sFrom, sName), join(sDir, sTo));
+  }
+  await pExtractZip(join(sFrom, 'jre.zip'), join(sDir, 'jre'));
+  const sJvm = ['client', 'server'].map((s) => join(sDir, 'jre', 'bin', s, 'jvm.dll')).find((s) => existsSync(s));
+  if (!sJvm) throw new Error('в jre.zip нет jvm.dll');
+  // Пара портов: прежняя (обновление) или новая на свободных номерах.
+  const sC0c = join(sDir, 'c0c');
+  let [sVirtual, sVirtualOut] = [oOld.virtual_port, oOld.virtual_port_out];
+  if (!sVirtual || !sVirtualOut || !existsSync(join(sC0c, 'setupc.exe'))) {
+    const sSetup = join(sFrom, bWindows64() ? 'c0c64' : 'c0c32', 'setup.exe');
+    fJobLog(`${oStep.title}: com0com (драйвер виртуальных COM-портов) — ${basename(dirname(sSetup))}\\setup.exe /S`);
+    const { nCode } = await pRun(sSetup, ['/S', `/D=${sC0c}`]);
+    if (nCode !== 0 || !existsSync(join(sC0c, 'setupc.exe'))) throw new Error(`com0com не установился (код ${nCode})`);
+    const { aListSerialPorts } = await import('./serial.js');
+    [sVirtual, sVirtualOut] = aFreeComPair((await aListSerialPorts().catch(() => [])).map((o) => o.path).concat(sPhysical));
+    const oPair = await pRun(join(sC0c, 'setupc.exe'), ['--silent', 'install', `PortName=${sVirtual}`, `PortName=${sVirtualOut}`], { sCwd: sC0c, nTimeoutMs: 5 * 60e3 });
+    for (const sLine of aLogLines(oPair.sOut, 4)) fJobLog(`  ${sLine}`);
+    if (oPair.nCode !== 0) throw new Error(`пара портов ${sVirtual}–${sVirtualOut} не создана (setupc: код ${oPair.nCode})`);
+  }
+  writeFileSync(join(sDir, 'ComProxy.ini'), sComproxyIni({ sPhysical, sVirtual, sVirtualOut, sDkktDir: sDir }).replace(/\n/g, '\r\n'));
+  fJobLog(`${oStep.title} ${oSrc.version}: ${sDir}; ККТ — ${sPhysical}, пара ${sVirtual}–${sVirtualOut}, агенту — ${sVirtualOut}`);
+  const oInstall = await pRun(join(sDir, 'ComProxySrv.exe'), aWinServiceArgs(sDir, sJvm), { sCwd: sDir, nTimeoutMs: 60e3 });
+  if (oInstall.nCode !== 0) throw new Error(`служба ${S_WIN_SERVICE} не установлена (код ${oInstall.nCode}) ${aLogLines(oInstall.sOut, 2).join(' ')}`.trim());
+  const oStart = await pRun('sc.exe', ['start', S_WIN_SERVICE], { nTimeoutMs: 60e3 });
+  // 1056 — уже запущена.
+  if (oStart.nCode !== 0 && oStart.nCode !== 1056) throw new Error(`служба ${S_WIN_SERVICE} не запустилась (sc start: код ${oStart.nCode})`);
+  writeFileSync(join(sDir, S_COMPROXY_VERSION), `${oSrc.version}\n`);
+  fJobLog(`${oStep.title}: служба ${S_WIN_SERVICE} запущена`);
+}
+
 /** Подождать, пока порт начнёт отвечать (до nWaitMs). */
 async function pWaitPort(nPort, nWaitMs) {
   const nUntil = Date.now() + nWaitMs;
@@ -661,8 +750,11 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
       fSaveJob(oJob);
       try {
         if (oStep.id === 'comproxy') {
-          if (sPlatform === 'win32') throw new Error('на Windows — следующим выпуском');
-          await pInstallComproxyLinux(oJob, oStep, sWork, fJobLog);
+          if (sPlatform === 'win32') await pInstallComproxyWindows(oJob, oStep, sWork, fJobLog);
+          else await pInstallComproxyLinux(oJob, oStep, sWork, fJobLog);
+        } else if (oPack.vendor === 'viki' && sPlatform === 'win32' && oStep.id === 'driver') {
+          await pRunWindowsStep(oStep, join(sWork, ...oPack.driver.name.split('/')), fJobLog, { sVendor: 'viki' });
+          fCopyDkktWindows(fJobLog);
         } else if (oPack.vendor === 'viki' && sPlatform !== 'win32' && (oStep.id === 'esm' || oStep.id === 'driver')) {
           // ЕСМ и модуль — пакеты из .run (сам .run не запускаем: см. untar.js).
           if (!aRunDebs) aRunDebs = aVikiRunDebs(join(sWork, ...oPack.esm.name.split('/')), sWork);
@@ -813,7 +905,9 @@ export async function pPackLicense(sPack, { aPacks = aKnownPacks() } = {}) {
   let sText = '';
   try {
     await pExtractZip(sPack, sWork, (s) => s === oPack.esm.name);
-    const sDeb = join(sWork, ...oPack.esm.name.split('/'));
+    let sDeb = join(sWork, ...oPack.esm.name.split('/'));
+    // Вики: deb ЕСМ — внутри .run.
+    if (oPack.esm.fromRun) sDeb = aVikiRunDebs(sDeb, sWork).find((s) => /\/esm_[\d.]+_amd64\.deb$/.test(s)) || '';
     const sOut = join(sWork, 'x');
     const { nCode } = await pRun('dpkg-deb', ['-x', sDeb, sOut], { nTimeoutMs: 120e3 });
     if (nCode === 0) sText = readFileSync(join(sOut, ...S_ESM_LICENSE.split('/')), 'utf8').replace(/\r\n/g, '\n').trim();
@@ -863,7 +957,7 @@ export async function pPiotInstallCommand(aArgs, { pAsk = pAskTty } = {}) {
   const oPack = oReadPack(sPack);
   if (oPack.error) throw new Error(oPack.error);
   if (!bAccepted) {
-    console.log(`Будут установлены программы АО «ЕСП» и производителя ККТ на их условиях: лицензионное соглашение ЕСМ (в пакете ЕСМ, ${S_ESM_LICENSE.split('/').pop()}), оферта ${S_ESP_OFFER}, условия драйвера ККТ и ЛМ ЧЗ.`);
+    console.log(`Будут установлены программы АО «ЕСП» и производителя ККТ на их условиях: лицензионное соглашение ЕСМ (в пакете ЕСМ, ${S_ESM_LICENSE.split('/').pop()}), оферта ${S_ESP_OFFER}, условия драйвера ККТ (для Вики — КОМ-прокси Кристалла, crystals.ru) и ЛМ ЧЗ.`);
     if (!/^(y|yes|д|да)$/i.test((await pAsk('Принимаете условия? [y/N] ')).trim())) throw new Error('Условия не приняты — установка отменена (или запустите с --accept-license)');
   }
   const fLog = (s) => console.log(s);

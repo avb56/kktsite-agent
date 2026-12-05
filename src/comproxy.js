@@ -228,3 +228,48 @@ export async function pComproxyState({ sPlatform = process.platform } = {}) {
     physicalPort: oIni.physical_port || '',
   };
 }
+
+// ——— Windows (шаги install.cmd Кристалла) ———
+
+/** Файлы архива → имена в каталоге КОМ-прокси (install.cmd: xcopy и rename). ComProxy.ini — свой. */
+export const O_WIN_FILES = {
+  'CPU.jar': 'ComProxyUpdater.jar',
+  'CP.jar': 'ComProxy.jar',
+  'unst.cmd': 'uninstallService.cmd',
+  'CPsrv.exe': 'ComProxySrv.exe',
+  'KSL.exe': 'KSL.exe',
+  'AS.jar': 'AgentService.jar',
+  'AS.ini': 'AgentService.ini',
+};
+
+/**
+ * Свободная пара COM-портов для com0com: первые два подряд свободных номера
+ * не ниже nFrom (инструкция ЕСП: COM10/COM11). aUsed — занятые (COM5, 5…).
+ */
+export function aFreeComPair(aUsed, nFrom = 10) {
+  const oUsed = new Set(aUsed.map((v) => Number((/(\d+)$/.exec(String(v)) || [])[1])).filter(Boolean));
+  for (let n = nFrom; n < 255; n += 1) {
+    if (!oUsed.has(n) && !oUsed.has(n + 1)) return [`COM${n}`, `COM${n + 1}`];
+  }
+  return [];
+}
+
+/**
+ * Параметры установки службы ComProxy (procrun ComProxySrv.exe), как в
+ * install.cmd; память — 64 МБ: в КОМ-прокси работает ещё и DkktAgent (gRPC).
+ * StartPath — каталог КОМ-прокси: он ищет ComProxy.ini в рабочем каталоге.
+ */
+export function aWinServiceArgs(sDir, sJvm) {
+  return [
+    'install', S_WIN_SERVICE,
+    `--Install=${sDir}\\ComProxySrv.exe`,
+    `--Jvm=${sJvm}`,
+    '--JvmOptions=-Xmx64M', '++JvmOptions=-Dfile.encoding=UTF-8',
+    '--Startup=auto',
+    `--LogPath=${sDir}\\logs`,
+    `--StartPath=${sDir}`,
+    `--Classpath=${sDir}\\ComProxy.jar`,
+    '--StartMode', 'jvm', '--StartClass', 'org.comproxy.Main', '--StartMethod', 'start',
+    '--StopMode', 'jvm', '--StopClass', 'org.comproxy.Main', '--StopMethod', 'stop',
+  ];
+}

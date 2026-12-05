@@ -493,3 +493,23 @@ test('КОМ-прокси: архив — новейший со страницы
   assert.equal(cp.vComproxyVersion({ sPlatform: 'linux', fRead: () => { throw new Error('нет'); }, fExists: (s) => s === '/opt/comproxy/ComProxy.jar' }), true);
   assert.equal(cp.vComproxyVersion({ sPlatform: 'win32', fRead: () => { throw new Error('нет'); }, fExists: () => false }), '');
 });
+
+test('КОМ-прокси на Windows: пара COM-портов — первые свободные подряд от COM10; служба — как в install.cmd', async () => {
+  const cp = await import('../src/comproxy.js');
+  assert.deepEqual(cp.aFreeComPair(['COM1', 'COM3', 'COM5']), ['COM10', 'COM11']);
+  assert.deepEqual(cp.aFreeComPair(['COM10', 'COM12', 'COM13', '14']), ['COM15', 'COM16']);
+  const aArgs = cp.aWinServiceArgs('C:\\ComProxy', 'C:\\ComProxy\\jre\\bin\\client\\jvm.dll');
+  assert.deepEqual(aArgs.slice(0, 2), ['install', 'ComProxy']);
+  assert.ok(aArgs.includes('--Jvm=C:\\ComProxy\\jre\\bin\\client\\jvm.dll'));
+  assert.ok(aArgs.includes('--Classpath=C:\\ComProxy\\ComProxy.jar'));
+  assert.ok(aArgs.includes('--StartPath=C:\\ComProxy'));
+  assert.equal(aArgs[aArgs.indexOf('--StartClass') + 1], 'org.comproxy.Main');
+  assert.equal(cp.O_WIN_FILES['CP.jar'], 'ComProxy.jar');
+  assert.equal(cp.O_WIN_FILES['CPsrv.exe'], 'ComProxySrv.exe');
+  assert.deepEqual(cp.oParseIni('#c\r\nphysical_port=COM3\r\nvirtual_port_out = COM11\r\n'), { physical_port: 'COM3', virtual_port_out: 'COM11' });
+  const { bPiotDevice } = await import('../src/ui/vendors.js');
+  const oViki = (sCom) => ({ connectionSettings: { model: 'viki', port: 'com', com: sCom } });
+  assert.equal(bPiotDevice('viki', oViki('11'), 'COM11'), true, 'агент хранит номер без COM');
+  assert.equal(bPiotDevice('viki', oViki('COM11'), 'COM11'), true);
+  assert.equal(bPiotDevice('viki', oViki('3'), 'COM11'), false);
+});
