@@ -97,6 +97,22 @@ export function oLmStateOf(oBody) {
   };
 }
 
+export const S_LM_URL = process.env.KKT_AGENT_LM_URL || 'http://127.0.0.1:5995';
+
+/** Состояние ЛМ ЧЗ у него самого (:5995/api/v2/status, без авторизации). */
+export async function pLmDirectState(sEsmError) {
+  let oBody;
+  try {
+    const oRes = await pHttpFetch(`${S_LM_URL}/api/v2/status`);
+    if (!oRes.ok) throw new Error(`HTTP ${oRes.status}`);
+    oBody = await oRes.json();
+  } catch {
+    return { status: '', version: '', lastSync: '', error: 'ЛМ ЧЗ не запущен: порт 5995 не отвечает' };
+  }
+  const oState = oLmStateOf({ lmStatus: oBody });
+  return oState.status ? { ...oState, controllerError: sEsmError } : { ...oState, error: sEsmError };
+}
+
 /** Состояние одной проверки ЕСМ ({code, error}) — для страницы. */
 const oCheck = (o) => (o ? { ok: o.code === 0, text: o.error || o.status || '' } : null);
 
@@ -156,6 +172,12 @@ export async function pEsmState(sSerial = '') {
   // Пароль ЛМ ЧЗ ЕСМ отдаёт открытым — наружу только логин.
   oState.lm = oLm && { address: oLm.address, port: oLm.port, login: oLm.login };
   oState.lmState = oLmStateOf(oLmState);
+  // ЕСМ не знает состояния ЛМ ЧЗ (контроллер не поднялся: «ЛМ контроллер не
+  // найден») — спросить сам ЛМ ЧЗ, если ЕСМ на этом ПК: так видно, что ЛМ ЧЗ
+  // не запущен (Windows, 05.12.2026: службы остались остановлены).
+  if (oState.lmState.error && /\/\/(127\.0\.0\.1|localhost)[:/]/.test(S_ESM_URL)) {
+    oState.lmState = await pLmDirectState(oState.lmState.error);
+  }
   oState.piotUrl = `https://localhost:${oInst.softPort || N_SOFT_PORT}`;
   return oState;
 }

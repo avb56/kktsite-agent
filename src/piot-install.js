@@ -163,7 +163,10 @@ export async function pInstalled({ sPlatform = process.platform, sDriverVersion 
   const [bGrpc, sEsm, bController, bLm] = await Promise.all([
     pPortOpen(O_PORTS.grpc), pEsmVersion(), pPortOpen(O_PORTS.controller), pPortOpen(O_PORTS.lm),
   ]);
-  return { driver: { version: sDriverVersion || '', grpc: bGrpc }, esm: sEsm, controller: bController, lm: bLm };
+  // ЛМ ЧЗ не отвечает — может, стоит, но его службы остановлены (msi ЛМ ЧЗ
+  // 2.7.1 ставит их «вручную» и не запускает — Windows, 05.12.2026).
+  const bLmStopped = !bLm && sPlatform === 'win32' && await pWindowsServiceExists(A_LM_SERVICES[1]);
+  return { driver: { version: sDriverVersion || '', grpc: bGrpc }, esm: sEsm, controller: bController, lm: bLm, lmStopped: bLmStopped };
 }
 
 // ——— план ———
@@ -199,13 +202,15 @@ export function aPiotPlan(oPack, oHave, { sLmFile = '' } = {}) {
   if (oDriver.version && !oDriver.grpc) aSteps[0].note = `установлен ${oDriver.version} без компонентов для ЕСМ — переустановка`;
   fVersioned('esm', 'ЕСМ', oPack.esm, oHave.esm);
   fVersioned('controller', 'Контроллер ЛМ ЧЗ', oPack.controller, oHave.controller);
-  aSteps.push({
+  const oLm = {
     id: 'lm',
     title: 'ЛМ ЧЗ',
     version: sLmFileVersion(sLmFile),
     action: oHave.lm ? 'skip' : 'install',
     note: oHave.lm ? `${oHave.lm === true ? 'уже установлен' : `установлен ${oHave.lm}`} — логин и пароль прежние` : `с сайта «Честного знака», логин и пароль — ${S_LM_USER}`,
-  });
+  };
+  if (!oHave.lm && oHave.lmStopped) Object.assign(oLm, { startOnly: true, note: 'установлен, но не запущен — запуск служб' });
+  aSteps.push(oLm);
   return aSteps;
 }
 
@@ -365,8 +370,37 @@ async function pRunWindowsStep(oStep, sFile, fJobLog) {
   }
 }
 
-async function pRunWindowsLm(sMsi, sWork, fJobLog) {
-  const sMsiLog = join(sWork, 'regime-msi.log');
+// Службы ЛМ ЧЗ на Windows: yenisei — его база, regime — сам ЛМ ЧЗ (порт 5995).
+const A_LM_SERVICES = ['yenisei', 'regime'];
+
+async function pWindowsServiceExists(sName) {
+  try {
+    return (await pRun('sc.exe', ['query', sName], { nTimeoutMs: 15e3 })).nCode === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Запустить службы ЛМ ЧЗ и поставить их в автозапуск: msi 2.7.1 оставляет их
+ * остановленными с запуском «вручную», и без них контроллер ЛМ ЧЗ не
+ * поднимает свой сервер (ЕСМ: «не смог определить версию ЛМ ЧЗ»).
+ */
+async function pStartWindowsLm(fJobLog) {
+  for (const sName of A_LM_SERVICES) {
+    const { nCode: nConfig } = await pRun('sc.exe', ['config', sName, 'start=', 'auto'], { nTimeoutMs: 30e3 });
+    if (nConfig !== 0) throw new Error(`служба ${sName} не найдена (sc config: код ${nConfig})`);
+    const { nCode, sOut } = await pRun('sc.exe', ['start', sName], { nTimeoutMs: 60e3 });
+    // 1056 — уже запущена.
+    if (nCode !== 0 && nCode !== 1056) throw new Error(`служба ${sName} не запустилась (sc start: код ${nCode}) ${sOut.trim().split(/\r?\n/).pop() || ''}`.trim());
+    fJobLog(`ЛМ ЧЗ: служба ${sName} запущена, автозапуск включён`);
+    if (sName === 'yenisei') await new Promise((f) => setTimeout(f, 10e3));
+  }
+}
+
+async function pRunWindowsLm(sMsi, fJobLog) {
+  // Журнал msiexec — в каталоге данных: временный каталог удаляется.
+  const sMsiLog = join(sDataDir(), 'regime-msi.log');
   const aArgs = ['/i', sMsi, '/qn', '/norestart', '/l*v', sMsiLog, `ADMINUSER=${S_LM_USER}`, `ADMINPASSWORD=${S_LM_PASSWORD}`, `SERVICEURL=${S_LM_URL}`];
   fJobLog(`ЛМ ЧЗ: msiexec /i ${basename(sMsi)} /qn ADMINUSER=${S_LM_USER} ADMINPASSWORD=… SERVICEURL=${S_LM_URL}`);
   const { nCode } = await pRun('msiexec', aArgs);
@@ -377,6 +411,7 @@ async function pRunWindowsLm(sMsi, sWork, fJobLog) {
     try { sTail = readFileSync(sMsiLog, 'utf16le').split(/\r?\n/).filter((s) => /error|ошибк/i.test(s)).slice(-5).join('\n'); } catch { /* нет журнала */ }
     throw new Error(`ЛМ ЧЗ: msiexec завершился с кодом ${nCode}${sTail ? `\n${sTail}` : ''}`);
   }
+  await pStartWindowsLm(fJobLog);
 }
 
 // apt-get ставит и зависимости из репозиториев системы; без него — dpkg -i.
@@ -460,7 +495,8 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
       fSaveJob(oJob);
       try {
         if (sPlatform === 'win32') {
-          if (oStep.id === 'lm') await pRunWindowsLm(await pLmDownload(sWork, fJobLog, { sPlatform }), sWork, fJobLog);
+          if (oStep.id === 'lm' && oStep.startOnly) await pStartWindowsLm(fJobLog);
+          else if (oStep.id === 'lm') await pRunWindowsLm(await pLmDownload(sWork, fJobLog, { sPlatform }), fJobLog);
           else await pRunWindowsStep(oStep, join(sWork, ...oPack[oStep.id].name.split('/')), fJobLog);
         } else if (oStep.id === 'driver') {
           const sInner = join(sWork, ...oPack.driver.name.split('/'));
@@ -501,7 +537,7 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
           await pAptInstall([sDeb], fJobLog);
         }
         oStep.status = 'done';
-        fJobLog(`${oStep.title}: установлен`);
+        fJobLog(`${oStep.title}: ${oStep.startOnly ? 'запущен' : 'установлен'}`);
       } catch (oError) {
         oStep.status = 'failed';
         oStep.error = oError.message;
@@ -514,7 +550,7 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
     // Проверка: службы подняли свои порты.
     const aChecks = [['grpc', 'служба atol-grpc-service'], ['esm', 'оркестратор ЕСМ'], ['controller', 'контроллер ЛМ ЧЗ'], ['lm', 'ЛМ ЧЗ']];
     for (const [sKey, sName] of aChecks) {
-      const bOk = await pWaitPort(O_PORTS[sKey], sKey === 'lm' ? 30e3 : 60e3);
+      const bOk = await pWaitPort(O_PORTS[sKey], sKey === 'lm' ? 90e3 : 60e3);
       fJobLog(`Проверка: ${sName} (порт ${O_PORTS[sKey]}) — ${bOk ? 'отвечает' : 'не отвечает'}`, bOk ? 'info' : 'warn');
       if (!bOk && sKey !== 'lm') aWarnings.push(`${sName} не отвечает на порту ${O_PORTS[sKey]}`);
     }

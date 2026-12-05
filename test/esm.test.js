@@ -49,6 +49,10 @@ const oServer = createServer((oReq, oRes) => {
       return fJson(200, { controllerVersion: '1.6.4.3', code: 0,
         lmStatus: { dbState: {}, name: 'regime', operationMode: 'active', serviceUrl: 'https://rsapi.crpt.ru', status: 'not_configured', version: '2.7.1-45' } });
     }
+    if (oReq.url === '/api/v2/status') {
+      // Сам ЛМ ЧЗ (:5995) — как на Windows 05.12.2026 после запуска служб.
+      return fJson(200, { serviceUrl: 'https://rsapi.crpt.ru', operationMode: 'active', lastSync: 0, dbState: {}, inst: '', version: '2.7.1-1', status: 'not_configured', name: 'regime' });
+    }
     if (oReq.url.startsWith('/api/v1/settings/lm/')) {
       if (oReq.method === 'PUT') return fJson(200, {});
       return fJson(200, { address: '127.0.0.1', port: 50063, login: 'admin', password: 'admin' });
@@ -61,6 +65,7 @@ let esm;
 before(async () => {
   await new Promise((f) => oServer.listen(0, '127.0.0.1', f));
   process.env.KKT_AGENT_ESM_URL = `http://127.0.0.1:${oServer.address().port}`;
+  process.env.KKT_AGENT_LM_URL = process.env.KKT_AGENT_ESM_URL;
   esm = await import('../src/esm.js');
 });
 after(() => oServer.close());
@@ -131,4 +136,13 @@ test('ЕСМ: состояние ЛМ ЧЗ — время синхронизац
   assert.equal(esm.oLmStateOf({ lmStatus: { status: 'ready', lastSync: 1796400000 } }).lastSync, new Date(1796400000e3).toISOString());
   assert.equal(esm.oLmStateOf({ lmStatus: { status: 'ready', lastSync: 1796400000123 } }).lastSync, new Date(1796400000123).toISOString());
   assert.equal(esm.oLmStateOf({ error: 'ЛМ Контроллер не смог найти ЛМ ЧЗ' }).error, 'ЛМ Контроллер не смог найти ЛМ ЧЗ');
+});
+
+test('ЕСМ не знает состояния ЛМ ЧЗ — спросить сам ЛМ ЧЗ; не отвечает — «не запущен»', async () => {
+  assert.deepEqual(await esm.pLmDirectState('ЛМ контроллер не найден'),
+    { status: 'not_configured', version: '2.7.1-1', lastSync: '', error: '', controllerError: 'ЛМ контроллер не найден' });
+  process.env.KKT_AGENT_LM_URL = 'http://127.0.0.1:9';
+  const esmNoLm = await import('../src/esm.js?nolm');
+  process.env.KKT_AGENT_LM_URL = process.env.KKT_AGENT_ESM_URL;
+  assert.match((await esmNoLm.pLmDirectState('ЛМ контроллер не найден')).error, /ЛМ ЧЗ не запущен/);
 });

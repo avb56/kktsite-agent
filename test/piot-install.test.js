@@ -294,3 +294,12 @@ test('подпись: неподписанный установщик ЕСП п�
   assert.equal(inst.bKnownUnsigned('0'.repeat(64)), false);
   assert.equal(inst.bKnownUnsigned('constructor'), false);
 });
+
+test('План: ЛМ ЧЗ стоит, но службы остановлены — только запуск служб', () => {
+  const oPack = { driver: { version: '10.10.8.24' }, esm: { version: '1.6.3.0' }, controller: { version: '1.6.3.0' } };
+  const oLm = inst.aPiotPlan(oPack, { driver: { version: '10.10.8.24', grpc: true }, esm: '1.6.3.0', controller: true, lm: false, lmStopped: true },
+    { sLmFile: 'regime-2.7.1-1.msi' }).find((o) => o.id === 'lm');
+  assert.equal(oLm.action, 'install');
+  assert.equal(oLm.startOnly, true);
+  assert.match(oLm.note, /не запущен/);
+});
