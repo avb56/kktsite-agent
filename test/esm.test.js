@@ -154,5 +154,6 @@ test('ЕСМ: причина, почему нет регистрации в ГИ
   const oMgm = esm.oGismtProblemOf([fNote('Не удалось проверить состояние: -928')], '9999999999999999');
   assert.match(oMgm.text, /-928.*МГМ/);
   assert.doesNotMatch(esm.oGismtProblemOf([fNote('Не удалось проверить состояние: -928')], '7281440500123456').text, /МГМ/);
+  assert.match(esm.oGismtProblemOf([fNote('error 2032: Не удалось получить ФН SID: [extends: kk auth retry]')]).text, /не принял подтверждение от ФН$/);
   assert.equal(esm.oGismtProblemOf([fNote('что-то новое')]).text, 'Установка КК: что-то новое');
 });
