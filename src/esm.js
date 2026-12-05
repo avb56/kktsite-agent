@@ -16,6 +16,13 @@
 //                                     kktInn} → {tspiotId}; нужна открытая смена
 //   GET  /api/v1/instances/info/{id}  state, clientPort, licenses, regData
 //   GET  /api/v1/status/{id}          esp, gismt, lm, lmController, … {code, error}
+//   GET  /api/v1/instances/lm/{id}    состояние самого ЛМ ЧЗ через контроллер:
+//                                     {code, lmStatus: {status, version, …}};
+//                                     status — not_configured | initialization |
+//                                     ready | sync_error (так же у ЛМ ЧЗ
+//                                     GET :5995/api/v2/status). В /status/{id}
+//                                     «lm» — лишь связь с ЛМ ЧЗ: код 0 и при
+//                                     not_configured (стенд 05.12.2026)
 //   GET|PUT /api/v1/settings/lm/{id}  ЛМ ЧЗ: address, port (контроллер, 50063),
 //                                     login, password (учётка самого ЛМ ЧЗ)
 // Ошибки — {error: {code, text}}, иногда с HTTP 200.
@@ -73,6 +80,23 @@ async function aInstances() {
   return (await pCall('GET', '/api/v1/instances/info')).oBody?.instances ?? [];
 }
 
+/**
+ * Состояние ЛМ ЧЗ (instances/lm): { status, version, lastSync, error }.
+ * lastSync — время последней синхронизации, ISO ('' — не было); у ЛМ ЧЗ —
+ * секунды или миллисекунды Unix.
+ */
+export function oLmStateOf(oBody) {
+  const oLm = oBody?.lmStatus;
+  if (!oLm) return { status: '', version: '', lastSync: '', error: oBody?.error?.text || oBody?.error || 'ЛМ ЧЗ не отвечает' };
+  const nSync = Number(oLm.lastSync) || 0;
+  return {
+    status: String(oLm.status || ''),
+    version: String(oLm.version || ''),
+    lastSync: nSync ? new Date(nSync > 1e12 ? nSync : nSync * 1000).toISOString() : '',
+    error: '',
+  };
+}
+
 /** Состояние одной проверки ЕСМ ({code, error}) — для страницы. */
 const oCheck = (o) => (o ? { ok: o.code === 0, text: o.error || o.status || '' } : null);
 
@@ -106,10 +130,11 @@ export async function pEsmState(sSerial = '') {
   const oInst = (await aInstances()).find((o) => sDigits(o.id) === sDigits(oKkt.kktSerial));
   if (!oInst) return oState;
   const sId = encodeURIComponent(oInst.id);
-  const [oInfo, oStatus, oLm] = await Promise.all([
+  const [oInfo, oStatus, oLm, oLmState] = await Promise.all([
     pCall('GET', `/api/v1/instances/info/${sId}`).then((o) => o.oBody, (oError) => ({ error: oError.message })),
     pCall('GET', `/api/v1/status/${sId}`).then((o) => o.oBody, (oError) => ({ error: oError.message })),
     pCall('GET', `/api/v1/settings/lm/${sId}`).then((o) => o.oBody, () => null),
+    pCall('GET', `/api/v1/instances/lm/${sId}`).then((o) => o.oBody, (oError) => ({ error: oError.message })),
   ]);
   const oLicense = (oInfo?.licenses ?? []).find((o) => o.isActive) ?? oInfo?.licenses?.[0] ?? null;
   oState.instance = {
@@ -130,6 +155,7 @@ export async function pEsmState(sSerial = '') {
   };
   // Пароль ЛМ ЧЗ ЕСМ отдаёт открытым — наружу только логин.
   oState.lm = oLm && { address: oLm.address, port: oLm.port, login: oLm.login };
+  oState.lmState = oLmStateOf(oLmState);
   oState.piotUrl = `https://localhost:${oInst.softPort || N_SOFT_PORT}`;
   return oState;
 }

@@ -44,6 +44,11 @@ const oServer = createServer((oReq, oRes) => {
       return fJson(200, { esp: { code: 0, error: '' }, gismt: { code: 1, error: 'Ошибка регистрации в ГИС МТ' },
         lm: { code: 1, error: 'ЛМ ЧЗ не найден' }, controlModule: { code: 4, status: 'ЕСМ в процессе регистрации в ГИС МТ' } });
     }
+    if (oReq.url.startsWith('/api/v1/instances/lm/')) {
+      // Как у ЕСМ 1.6.4.3 и ЛМ ЧЗ 2.7.1 на стенде 05.12.2026.
+      return fJson(200, { controllerVersion: '1.6.4.3', code: 0,
+        lmStatus: { dbState: {}, name: 'regime', operationMode: 'active', serviceUrl: 'https://rsapi.crpt.ru', status: 'not_configured', version: '2.7.1-45' } });
+    }
     if (oReq.url.startsWith('/api/v1/settings/lm/')) {
       if (oReq.method === 'PUT') return fJson(200, {});
       return fJson(200, { address: '127.0.0.1', port: 50063, login: 'admin', password: 'admin' });
@@ -85,6 +90,7 @@ test('ЕСМ: регистрация — только при открытой с
   assert.equal(oState.status.esp.ok, true);
   assert.equal(oState.piotUrl, 'https://localhost:51401');
   assert.deepEqual(oState.lm, { address: '127.0.0.1', port: 50063, login: 'admin' }, 'пароль ЛМ ЧЗ наружу не отдаётся');
+  assert.deepEqual(oState.lmState, { status: 'not_configured', version: '2.7.1-45', lastSync: '', error: '' });
   // Повторная регистрация — без второго экземпляра.
   oFake.aCalls = [];
   await esm.pEsmRegister('00106106023823');
@@ -119,4 +125,10 @@ test('ЕСМ не отвечает — состояние с причиной, �
   const oState = await esmDead.pEsmState('');
   assert.equal(oState.available, false);
   assert.match(oState.error, /ЕСМ не отвечает/);
+});
+
+test('ЕСМ: состояние ЛМ ЧЗ — время синхронизации в секундах и миллисекундах, ошибка контроллера', () => {
+  assert.equal(esm.oLmStateOf({ lmStatus: { status: 'ready', lastSync: 1796400000 } }).lastSync, new Date(1796400000e3).toISOString());
+  assert.equal(esm.oLmStateOf({ lmStatus: { status: 'ready', lastSync: 1796400000123 } }).lastSync, new Date(1796400000123).toISOString());
+  assert.equal(esm.oLmStateOf({ error: 'ЛМ Контроллер не смог найти ЛМ ЧЗ' }).error, 'ЛМ Контроллер не смог найти ЛМ ЧЗ');
 });

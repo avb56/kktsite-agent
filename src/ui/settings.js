@@ -3,7 +3,7 @@
 // activate/deactivateDevice, utils/mapping, settings), поэтому всё, что
 // делается здесь, можно сделать и curl-ом.
 
-import { aWizardSteps, bAtolDevice, bPinstBusy, sEsmShiftState } from './wizard.js';
+import { aWizardSteps, bAtolDevice, bPinstBusy, sEsmShiftState, sLmStatusText } from './wizard.js';
 
 const S_API = '/api/v2/';
 const N_REFRESH_MS = 3000;
@@ -1361,7 +1361,8 @@ function fEsmFillDevices() {
   // ЕСМ — пока только с ККТ АТОЛ: по умолчанию — АТОЛ.
   const aAtol = aDevices.filter(bAtolDevice);
   const oDefault = aAtol.find((o) => o.isDefault) ?? aAtol[0] ?? aDevices.find((o) => o.isDefault) ?? aDevices[0];
-  $('esm-device').value = aDevices.some((o) => o.id === sWas) ? sWas : oDefault?.id ?? '';
+  const oWas = aDevices.find((o) => o.id === sWas);
+  $('esm-device').value = oWas && (bAtolDevice(oWas) || !aAtol.length) ? sWas : oDefault?.id ?? '';
   $('esm-device-row').hidden = aDevices.length < 2;
   if ($('esm-device').value !== sWas && oEsm) pLoadEsm();
   else fRenderWizard();
@@ -1378,6 +1379,7 @@ function sEsmShift(oState) {
 const sEsmMark = (oCheck) => (!oCheck ? '—' : oCheck.ok ? `в порядке${oCheck.text ? ` (${oCheck.text})` : ''}` : oCheck.text || 'ошибка');
 
 let oEsm = null; // последнее состояние agentEsm — для мастера
+let nEsmTimer = 0;
 
 function fRenderEsm(oState) {
   oEsm = oState;
@@ -1404,7 +1406,8 @@ function fRenderEsm(oState) {
       if (oState.status?.error) aRows.push(['Состояние', oState.status.error]);
       else if (oState.status) {
         aRows.push(['ЕСМ', sEsmMark(oState.status.esm)], ['Серверы АО «ЕСП»', sEsmMark(oState.status.esp)],
-          ['ГИС МТ', sEsmMark(oState.status.gismt)], ['ЛМ ЧЗ', sEsmMark(oState.status.lm)]);
+          ['ГИС МТ', sEsmMark(oState.status.gismt)],
+          ['ЛМ ЧЗ', oState.status.lm && !oState.status.lm.ok ? sEsmMark(oState.status.lm) : sLmStatusText(oState.lmState)]);
       }
       aRows.push(['Адрес модуля', oState.piotUrl + (oState.piotTarget === oState.piotUrl ? '' : ` (сейчас сервер кассы ходит на ${oState.piotTarget})`)]);
       if (oInst.tspiotId) aRows.push(['Идентификатор ТС ПИоТ', oInst.tspiotId]);
@@ -1440,6 +1443,16 @@ function fRenderEsm(oState) {
   $('esm-lm-hint').hidden = !oState.instance;
   if (oState.lm && document.activeElement !== $('esm-lm-login')) $('esm-lm-login').value = oState.lm.login || 'admin';
   fRenderWizard();
+  // ЕСМ регистрируется в ГИС МТ, ЛМ ЧЗ настраивается и грузит базы — это
+  // минуты и дольше: пока вкладка открыта, перечитываем сами.
+  clearTimeout(nEsmTimer);
+  const bWaiting = oState.instance?.registered && (oState.status?.esm?.ok === false
+    || ['initialization', 'not_configured'].includes(oState.lmState?.status));
+  const fTick = () => {
+    if (!document.hidden && location.hash === '#piot') pLoadEsm();
+    else nEsmTimer = setTimeout(fTick, 15000);
+  };
+  if (bWaiting) nEsmTimer = setTimeout(fTick, 15000);
 }
 
 async function pLoadEsm(oButton) {
@@ -1711,7 +1724,7 @@ function fRenderWizardKkt() {
     oState.textContent = oWizFind.error;
     bError = true;
   } else if (oWizFind.done && !aNew.length) {
-    oState.textContent = 'ККТ АТОЛ не найдена — проверьте, что она включена и подключена кабелем USB, затем нажмите «Искать снова».';
+    oState.textContent = 'ККТ АТОЛ не найдена по USB — проверьте, что она включена и подключена кабелем, затем нажмите «Искать снова». ККТ на COM-порту или в сети — «Другое подключение…».';
     bError = true;
   } else if (aNew.length === 1) {
     oState.textContent = `Найдена ККТ АТОЛ: ${aNew[0].description || aNew[0].com}.`;
@@ -1782,9 +1795,9 @@ async function pWizardAddAtol(oButton) {
     const oBase = await pApi('GET', 'utils/deviceParametersStruct');
     const oConn = { ...oBase.connectionSettings, model: 500, ofdChannel: oBase.connectionSettings.ofdChannel || 'auto' };
     delete oConn.channel;
-    // Одна ККТ — USB «авто»; несколько — каждая на своём порту.
-    if (aNew.length > 1 && oFound.com) Object.assign(oConn, { port: 'com', com: oFound.com, baudRate: 115200 });
-    else Object.assign(oConn, { port: 'usb', usbDevice: 'auto', com: '' });
+    // Атол — всегда по USB (не COM): одна ККТ — «авто», несколько — своё
+    // USB-устройство (Linux; на Windows драйвер выбирает сам).
+    Object.assign(oConn, { port: 'usb', usbDevice: (aNew.length > 1 && oFound.usbDevice) || 'auto', com: '' });
     oAdded = await pApi('POST', 'devices', { name: 'АТОЛ', connectionSettings: oConn });
     sConnecting.add(oAdded.id);
     sBusy.add(oAdded.id);

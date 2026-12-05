@@ -28,6 +28,22 @@ export function sEsmShiftState(oEsm) {
   return oEsm?.kkt?.shiftOpened ? 'opened' : 'closed';
 }
 
+const sLocalTime = (sIso) => new Date(sIso).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+
+/** Состояние ЛМ ЧЗ словами (agentEsm → lmState). */
+export function sLmStatusText(oLmState) {
+  if (!oLmState) return '—';
+  if (oLmState.error) return oLmState.error;
+  const sSync = oLmState.lastSync ? `, синхронизирован ${sLocalTime(oLmState.lastSync)}` : '';
+  const O_TEXT = {
+    ready: `готов${sSync}`,
+    initialization: 'инициализация: загружает базы кодов',
+    not_configured: 'не настроен: ждёт настроек от ЕСМ',
+    sync_error: `ошибка синхронизации с «Честным знаком»${sSync}`,
+  };
+  return `${O_TEXT[oLmState.status] || oLmState.status || 'состояние неизвестно'}${oLmState.version ? ` (версия ${oLmState.version})` : ''}`;
+}
+
 /**
  * Шаги мастера: [{ id, title, state, summary }], state — done | current |
  * busy | failed | todo. Текущий — первый не пройденный; пройденные после
@@ -77,11 +93,14 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
   // 5. Регистрация.
   o.register = oInst?.registered ? ['done', oInst.tspiotId ? `идентификатор ${oInst.tspiotId}` : 'зарегистрирован'] : ['todo', ''];
 
-  // 6. ЛМ ЧЗ: учётная запись сохранена в ЕСМ, и ЕСМ до ЛМ ЧЗ достучался.
-  const oLmCheck = oEsm?.status?.lm;
-  if (oInst && oEsm.lm?.login && oLmCheck?.ok) o.lm = ['done', `учётная запись ${oEsm.lm.login}`];
-  else if (oInst && oEsm.lm?.login && oLmCheck && !oLmCheck.ok) o.lm = ['failed', oLmCheck.text || 'ЕСМ не связался с ЛМ ЧЗ'];
-  else o.lm = ['todo', ''];
+  // 6. ЛМ ЧЗ: учётная запись сохранена в ЕСМ, и сам ЛМ ЧЗ готов (ready).
+  // «lm» в статусе ЕСМ — только связь: код 0 и у ещё не настроенного ЛМ ЧЗ.
+  const oLmState = oEsm?.lmState;
+  if (!oInst || !oEsm.lm?.login || !oLmState) o.lm = ['todo', ''];
+  else if (oLmState.status === 'ready') o.lm = ['done', `готов${oLmState.lastSync ? `, синхронизирован ${sLocalTime(oLmState.lastSync)}` : ''}`];
+  else if (oLmState.status === 'initialization') o.lm = ['busy', 'загружает базы кодов — это может занять время'];
+  else if (oLmState.status === 'not_configured') o.lm = ['busy', 'не настроен — ждёт настроек от ЕСМ'];
+  else o.lm = ['failed', sLmStatusText(oLmState)];
 
   // 7. Касса проверяет коды через этот ЕСМ.
   o.piot = oInst && oEsm.piotUrl && oEsm.piotUrl === oEsm.piotTarget ? ['done', oEsm.piotUrl] : ['todo', ''];

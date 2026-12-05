@@ -44,9 +44,9 @@ test('мастер: смена, регистрация, ЛМ ЧЗ, провер�
   assert.equal(fStates({ ...oArgs, oEsm: oOpened }).register, 'current');
   const oReg = { ...oOpened, instance: { registered: true, tspiotId: 'X' }, lm: { login: '' }, status: { lm: { ok: false, text: 'нет' } } };
   assert.equal(fStates({ ...oArgs, oEsm: oReg }).lm, 'current');
-  const oLmBad = { ...oReg, lm: { login: 'admin' } };
+  const oLmBad = { ...oReg, lm: { login: 'admin' }, lmState: { status: 'sync_error' } };
   assert.equal(fStates({ ...oArgs, oEsm: oLmBad }).lm, 'failed');
-  const oLm = { ...oLmBad, status: { lm: { ok: true } }, piotUrl: 'https://localhost:51401', piotTarget: 'http://other' };
+  const oLm = { ...oLmBad, lmState: { status: 'ready', lastSync: '' }, piotUrl: 'https://localhost:51401', piotTarget: 'http://other' };
   assert.equal(fStates({ ...oArgs, oEsm: oLm }).piot, 'current');
   const aAll = aWizardSteps({ ...oArgs, oEsm: { ...oLm, piotTarget: 'https://localhost:51401' } });
   assert.ok(aAll.every((o) => o.state === 'done'), JSON.stringify(aAll));
@@ -59,4 +59,13 @@ test('мастер: смена истекла после регистрации 
   assert.equal(o.register, 'done');
   const oClosed = fStates({ aDevices: [oAtol], sDeviceId: '1', oEsm: { ...oEsm, shift: { state: 'closed' } } });
   assert.equal(oClosed.shift, 'done', 'закрытую откроет кассир');
+});
+
+test('мастер: ЛМ ЧЗ — по его собственному состоянию, не по коду связи ЕСМ', () => {
+  const oEsm = { ...oEsmBase, shift: { state: 'opened' }, instance: { registered: true }, lm: { login: 'admin' }, status: { lm: { ok: true } } };
+  const fLm = (lmState) => aWizardSteps({ aDevices: [oAtol], sDeviceId: '1', oEsm: { ...oEsm, lmState } }).find((o) => o.id === 'lm');
+  assert.equal(fLm({ status: 'not_configured' }).state, 'busy', 'связь есть, а ЛМ ЧЗ не настроен — не «готово»');
+  assert.equal(fLm({ status: 'initialization' }).state, 'busy');
+  assert.equal(fLm({ status: 'sync_error' }).state, 'failed');
+  assert.equal(fLm({ status: 'ready', lastSync: '' }).state, 'done');
 });

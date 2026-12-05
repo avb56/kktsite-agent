@@ -21,7 +21,7 @@
 
 import { pHttpFetch } from './http-fetch.js';
 import net from 'node:net';
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, realpathSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { execFile } from 'node:child_process';
 import dns from 'node:dns';
@@ -206,7 +206,7 @@ export async function pPortList() {
     const sMaker = [o.manufacturer, o.serialNumber].filter(Boolean).join(', ');
     // Порт только из реестра (виртуальный: ComProxy и т. п.) — с именем устройства.
     const sWhat = oKnown?.description || sMaker || (o.device ? `COM-порт (${o.device})` : 'COM-порт');
-    return { key: sKey, path: o.path, model: oKnown?.model || '', description: `${o.path} — ${sWhat}` };
+    return { key: sKey, path: o.path, model: oKnown?.model || '', description: `${o.path} — ${sWhat}`, usbSerial: String(o.serialNumber || '') };
   });
 }
 
@@ -558,6 +558,18 @@ async function pReadMode(oPort) {
 
 const A_SHTRIH_CHANNELS = ['vcom', 'ppp', 'rndis'];
 
+/** Linux: USB-устройство порта (/dev/ttyACM1 → «2-1») — как ключи usbDevice в mapping.js. */
+function sLinuxUsbDevice(sPath) {
+  if (process.platform !== 'linux') return '';
+  try {
+    const sTty = realpathSync(sPath).split('/').pop();
+    const sIface = realpathSync(`/sys/class/tty/${sTty}/device`).split('/').pop();
+    return /^[\d.-]+:/.test(sIface) ? sIface.split(':')[0] : '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * ККТ на этом ПК — для окна «Добавить ККТ»: [{ model, channel, com?, name?,
  * description, heldBy?, error? }]. model — shtrih | viki | atol; channel —
@@ -568,8 +580,20 @@ const A_SHTRIH_CHANNELS = ['vcom', 'ppp', 'rndis'];
  */
 export async function pFindKkt(aHeld = []) {
   const aOut = [];
+  const oAtolSeen = new Set();
   for (const oPort of await pPortList()) {
     if (!oPort.model) continue;
+    // Атол по USB — несколько портов (интерфейсов) у одной ККТ: одна запись
+    // на устройство (по USB-номеру), подключение — как USB, не COM.
+    if (oPort.model === 'atol') {
+      const sUsb = oPort.usbSerial || oPort.path;
+      if (oAtolSeen.has(sUsb)) continue;
+      oAtolSeen.add(sUsb);
+      const sUsbDevice = sLinuxUsbDevice(oPort.path);
+      aOut.push({ model: 'atol', channel: 'usb', com: oPort.key, ...(sUsbDevice ? { usbDevice: sUsbDevice } : {}),
+        description: `Атол по USB${oPort.usbSerial ? `, № USB ${oPort.usbSerial}` : ''} (${oPort.path})` });
+      continue;
+    }
     const oItem = { model: oPort.model, channel: oPort.model === 'atol' ? 'usb' : 'vcom', com: oPort.key, description: oPort.description };
     const oHeld = aHeld.find((o) => o.com && bSamePort(sPortPath(o.com), oPort.path));
     if (oHeld) {
