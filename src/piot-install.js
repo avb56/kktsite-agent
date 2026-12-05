@@ -173,11 +173,14 @@ const S_POSCENTER_VERSION = '.kktsite-version';
 async function pInstalledCore({ sPlatform, sDriverVersion }) {
   if (sPlatform === 'linux') {
     const o = await pDebVersions(['libfptr10', 'atol-grpc-service', 'esm', 'esm-lm-controller', 'regime']);
+    // ЛМ ЧЗ не пакетом этой системы (в контейнере, на другой ОС — оператор
+    // выпускает его только для Ubuntu 22.04 и Debian 11), но отвечает — стоит.
+    const bLmUp = !o.regime && await pPortOpen(O_PORTS.lm);
     return {
       driver: { version: o.libfptr10 || '', grpc: Boolean(o['atol-grpc-service']) },
       esm: o.esm || '',
       controller: o['esm-lm-controller'] || '',
-      lm: o.regime || '',
+      lm: o.regime || (bLmUp ? 'port' : ''),
     };
   }
   const [bGrpc, sEsm, bController, bLm] = await Promise.all([
@@ -231,7 +234,7 @@ export function aPiotPlan(oPack, oHave, { sLmFile = '' } = {}) {
     title: 'ЛМ ЧЗ',
     version: sLmFileVersion(sLmFile),
     action: oHave.lm ? 'skip' : 'install',
-    note: oHave.lm ? `${oHave.lm === true ? 'уже установлен' : `установлен ${oHave.lm}`} — логин и пароль прежние` : `с сайта «Честного знака», логин и пароль — ${S_LM_USER}`,
+    note: oHave.lm ? `${oHave.lm === 'port' ? 'уже работает (отвечает на порту 5995)' : oHave.lm === true ? 'уже установлен' : `установлен ${oHave.lm}`} — логин и пароль прежние` : `с сайта «Честного знака», логин и пароль — ${S_LM_USER}`,
   };
   if (!oHave.lm && oHave.lmStopped) Object.assign(oLm, { startOnly: true, note: 'установлен, но не запущен — запуск служб' });
   aSteps.push(oLm);

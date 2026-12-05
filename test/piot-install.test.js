@@ -352,3 +352,11 @@ test('установка со страницы — только с соглас�
   await assert.rejects(inst.pStartJob({ sPack: '/x.zip' }), /Примите условия лицензий/);
 });
 
+
+test('план: ЛМ ЧЗ не пакетом, но отвечает на 5995 (контейнер) — не ставится', () => {
+  const oPack = { driver: { version: '10.10.9.20' }, esm: { version: '1.6.4.3' }, controller: { version: '1.6.4.3' } };
+  const oLm = inst.aPiotPlan(oPack, { driver: { version: '10.10.9.20', grpc: true }, esm: '1.6.4.3', controller: '1.6.4.3', lm: 'port' },
+    { sLmFile: 'debian11_regime_2.7.1-45_amd64.deb' }).find((o) => o.id === 'lm');
+  assert.equal(oLm.action, 'skip');
+  assert.match(oLm.note, /отвечает на порту 5995/);
+});
