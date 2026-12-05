@@ -69,3 +69,11 @@ test('мастер: ЛМ ЧЗ — по его собственному сост�
   assert.equal(fLm({ status: 'sync_error' }).state, 'failed');
   assert.equal(fLm({ status: 'ready', lastSync: '' }).state, 'done');
 });
+
+test('мастер: ЛМ ЧЗ не настроен, а ЕСМ не регистрируется в ГИС МТ — причина в шаге', () => {
+  const oEsm = { ...oEsmBase, shift: { state: 'opened' }, instance: { registered: true }, lm: { login: 'admin' },
+    lmState: { status: 'not_configured' }, gismtProblem: { text: 'сервер «Честного знака» не принял подтверждение от ФН (код -928)' } };
+  const oLm = aWizardSteps({ aDevices: [oAtol], sDeviceId: '1', oEsm }).find((o) => o.id === 'lm');
+  assert.equal(oLm.state, 'failed');
+  assert.match(oLm.summary, /ГИС МТ: сервер «Честного знака».*-928/);
+});

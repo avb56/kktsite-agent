@@ -23,6 +23,12 @@
 //                                     GET :5995/api/v2/status). В /status/{id}
 //                                     «lm» — лишь связь с ЛМ ЧЗ: код 0 и при
 //                                     not_configured (стенд 05.12.2026)
+//   POST /api/v1/notifications/{id}   {count, offset} → {notifications: [{id,
+//                                     dateTime, notificationType (ERR…),
+//                                     notificationModule (GISMT, DKKT…), header,
+//                                     message}]}, новые первыми — так их читает
+//                                     esm-gui; там причина, почему ЕСМ не
+//                                     регистрируется в ГИС МТ (GET — лишь счётчик)
 //   GET|PUT /api/v1/settings/lm/{id}  ЛМ ЧЗ: address, port (контроллер, 50063),
 //                                     login, password (учётка самого ЛМ ЧЗ)
 // Ошибки — {error: {code, text}}, иногда с HTTP 200.
@@ -113,6 +119,34 @@ export async function pLmDirectState(sEsmError) {
   return oState.status ? { ...oState, controllerError: sEsmError } : { ...oState, error: sEsmError };
 }
 
+/**
+ * Почему ЕСМ не регистрируется в ГИС МТ — по последнему уведомлению об ошибке
+ * установки контролируемого канала или регистрации: { text, message, at } или
+ * null. Пока канала нет, ЕСП не выдаёт ЛМ ЧЗ идентификатор, и ЛМ ЧЗ остаётся
+ * not_configured. sFn — номер ФН (МГМ — подсказка про поддержку ЕСП).
+ */
+export function oGismtProblemOf(aNotifications, sFn = '') {
+  const oLast = (aNotifications || []).find((o) => o?.notificationType === 'ERR' && ['GISMT', 'DKKT'].includes(o.notificationModule));
+  if (!oLast) return null;
+  const sMessage = String(oLast.message || '');
+  let sText;
+  // ККТ не зарегистрирована для работы с маркированными товарами: ФН не
+  // шифрует для ЕСМ (АТОЛ: ошибка 406, 05.12.2026).
+  if (/Запрещена работа с маркированн/i.test(sMessage)) {
+    sText = 'ККТ не в режиме работы с маркированными товарами — перерегистрируйте ККТ с этим признаком';
+  } else if (/-928\b/.test(sMessage)) {
+    // Сервер ЧЗ не расшифровал ответ ФН («UNWRAP failed, PKZ … 204») —
+    // ФН-МГМ 9999999999999999, 05.12.2026.
+    sText = 'сервер «Честного знака» не принял подтверждение от ФН (код -928)';
+    if (/^9+$/.test(sFn)) sText += '. ФН — МГМ: уточните в поддержке АО «ЕСП», принимает ли его «Честный знак»';
+  } else if (/Нет связи/i.test(sMessage)) {
+    sText = 'ЕСМ не может связаться с ККТ';
+  } else {
+    sText = [oLast.header, sMessage].filter(Boolean).join(': ');
+  }
+  return { text: sText, message: sMessage, at: String(oLast.dateTime || '') };
+}
+
 /** Состояние одной проверки ЕСМ ({code, error}) — для страницы. */
 const oCheck = (o) => (o ? { ok: o.code === 0, text: o.error || o.status || '' } : null);
 
@@ -146,11 +180,12 @@ export async function pEsmState(sSerial = '') {
   const oInst = (await aInstances()).find((o) => sDigits(o.id) === sDigits(oKkt.kktSerial));
   if (!oInst) return oState;
   const sId = encodeURIComponent(oInst.id);
-  const [oInfo, oStatus, oLm, oLmState] = await Promise.all([
+  const [oInfo, oStatus, oLm, oLmState, oNotes] = await Promise.all([
     pCall('GET', `/api/v1/instances/info/${sId}`).then((o) => o.oBody, (oError) => ({ error: oError.message })),
     pCall('GET', `/api/v1/status/${sId}`).then((o) => o.oBody, (oError) => ({ error: oError.message })),
     pCall('GET', `/api/v1/settings/lm/${sId}`).then((o) => o.oBody, () => null),
     pCall('GET', `/api/v1/instances/lm/${sId}`).then((o) => o.oBody, (oError) => ({ error: oError.message })),
+    pCall('POST', `/api/v1/notifications/${sId}`, { count: 10, offset: 0 }).then((o) => o.oBody, () => null),
   ]);
   const oLicense = (oInfo?.licenses ?? []).find((o) => o.isActive) ?? oInfo?.licenses?.[0] ?? null;
   oState.instance = {
@@ -170,6 +205,10 @@ export async function pEsmState(sSerial = '') {
     lmController: oCheck(oStatus?.lmController),
   };
   // Пароль ЛМ ЧЗ ЕСМ отдаёт открытым — наружу только логин.
+  // Причина — только пока ЕСМ и правда не зарегистрирован в ГИС МТ: старые
+  // уведомления остаются в списке и после.
+  const bGismtPending = oStatus && !oStatus.error && (oStatus.gismt?.code > 0 || oStatus.controlModule?.code > 0);
+  oState.gismtProblem = bGismtPending ? oGismtProblemOf(oNotes?.notifications, sDigits(oKkt.fnSerial)) : null;
   oState.lm = oLm && { address: oLm.address, port: oLm.port, login: oLm.login };
   oState.lmState = oLmStateOf(oLmState);
   // ЕСМ не знает состояния ЛМ ЧЗ (контроллер не поднялся: «ЛМ контроллер не

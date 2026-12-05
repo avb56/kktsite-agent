@@ -146,3 +146,13 @@ test('ЕСМ не знает состояния ЛМ ЧЗ — спросить �
   process.env.KKT_AGENT_LM_URL = process.env.KKT_AGENT_ESM_URL;
   assert.match((await esmNoLm.pLmDirectState('ЛМ контроллер не найден')).error, /ЛМ ЧЗ не запущен/);
 });
+
+test('ЕСМ: причина, почему нет регистрации в ГИС МТ — из уведомлений', () => {
+  const fNote = (message, notificationModule = 'GISMT') => ({ notificationType: 'ERR', notificationModule, header: 'Установка КК', message, dateTime: '2026-12-05T05:01:17Z' });
+  assert.equal(esm.oGismtProblemOf([]), null);
+  assert.match(esm.oGismtProblemOf([fNote('error 2021: Ошибка чтения данных из ДККТ [param: Запрещена работа с маркированным товарами]', 'DKKT')]).text, /перерегистрируйте ККТ/);
+  const oMgm = esm.oGismtProblemOf([fNote('Не удалось проверить состояние: -928')], '9999999999999999');
+  assert.match(oMgm.text, /-928.*МГМ/);
+  assert.doesNotMatch(esm.oGismtProblemOf([fNote('Не удалось проверить состояние: -928')], '7281440500123456').text, /МГМ/);
+  assert.equal(esm.oGismtProblemOf([fNote('что-то новое')]).text, 'Установка КК: что-то новое');
+});

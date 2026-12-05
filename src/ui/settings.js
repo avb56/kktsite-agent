@@ -1406,7 +1406,7 @@ function fRenderEsm(oState) {
       if (oState.status?.error) aRows.push(['Состояние', oState.status.error]);
       else if (oState.status) {
         aRows.push(['ЕСМ', sEsmMark(oState.status.esm)], ['Серверы АО «ЕСП»', sEsmMark(oState.status.esp)],
-          ['ГИС МТ', sEsmMark(oState.status.gismt)],
+          ['ГИС МТ', oState.gismtProblem ? `не зарегистрирован: ${oState.gismtProblem.text}` : sEsmMark(oState.status.gismt)],
           ['ЛМ ЧЗ', oState.status.lm && !oState.status.lm.ok ? sEsmMark(oState.status.lm) : sLmStatusText(oState.lmState)]);
       }
       aRows.push(['Адрес модуля', oState.piotUrl + (oState.piotTarget === oState.piotUrl ? '' : ` (сейчас сервер кассы ходит на ${oState.piotTarget})`)]);

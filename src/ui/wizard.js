@@ -98,6 +98,10 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
   const oLmState = oEsm?.lmState;
   if (!oInst || !oEsm.lm?.login || !oLmState) o.lm = ['todo', ''];
   else if (oLmState.status === 'ready') o.lm = ['done', `готов${oLmState.lastSync ? `, синхронизирован ${sLocalTime(oLmState.lastSync)}` : ''}`];
+  // ЛМ ЧЗ настраивает ЕСМ после регистрации в ГИС МТ — она не идёт: причина.
+  else if (oEsm.gismtProblem && oLmState.status === 'not_configured') {
+    o.lm = ['failed', `ЕСМ не зарегистрирован в ГИС МТ: ${oEsm.gismtProblem.text}`];
+  }
   else if (oLmState.status === 'initialization') o.lm = ['busy', 'загружает базы кодов — это может занять время'];
   else if (oLmState.status === 'not_configured') o.lm = ['busy', 'не настроен — ждёт настроек от ЕСМ'];
   else o.lm = ['failed', sLmStatusText(oLmState)];
