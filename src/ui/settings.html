@@ -180,7 +180,11 @@
               <button type="button" class="primary" id="pinst-run">Установить</button>
             </div>
             <div id="pinst-command-row" hidden>
-              <p>На Linux установка требует прав администратора — выполните в терминале этого компьютера:</p>
+              <div class="actions">
+                <button type="button" class="primary" id="pinst-terminal">Открыть терминал и установить</button>
+              </div>
+              <p>На Linux установка требует прав администратора: кнопка открывает окно терминала на этом компьютере —
+                введите в нём пароль. Окно не открылось или касса без рабочего стола — выполните в терминале сами:</p>
               <div class="copy-row">
                 <code id="pinst-command"></code>
                 <button type="button" id="pinst-copy">Скопировать</button>

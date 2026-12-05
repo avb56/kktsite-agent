@@ -1641,6 +1641,29 @@ async function pPinstRun(oButton) {
   }
 }
 
+/** Linux: окно терминала с командой установки; дальше — ход по журналу, как у команды. */
+async function pPinstTerminal(oButton) {
+  if (!oPinst?.pack) return;
+  fButtonBusy(oButton, true);
+  try {
+    const o = await pApi('POST', 'agentPiotInstall', { action: 'terminal', pack: oPinst.pack.path, acceptLicense: $('pinst-consent').checked });
+    oNotify.info(`Открыто окно терминала (${o.terminal}) — введите в нём пароль администратора`);
+    // Команда пишет задание и журнал в каталог данных — следим, как за установкой.
+    bPinstWasRunning = false;
+    let nLeft = 100; // до 5 минут ждём, пока введут пароль и установка начнётся
+    const fWatch = async () => {
+      await pLoadPinst();
+      if (bPinstBusy(oPinst)) bPinstWasRunning = true;
+      else if (--nLeft > 0 && !bPinstWasRunning) nPinstTimer = setTimeout(fWatch, 3000);
+    };
+    nPinstTimer = setTimeout(fWatch, 3000);
+  } catch (oError) {
+    oNotify.error(oError.message);
+  } finally {
+    fButtonBusy(oButton, false);
+  }
+}
+
 /** Лицензионное соглашение ЕСМ — из выбранного архива (Linux); нет текста — оферта АО «ЕСП». */
 async function pShowLicense() {
   const oPack = oPinst?.pack;
@@ -2182,6 +2205,7 @@ async function pStart() {
   $('pinst-upload').addEventListener('click', () => $('pinst-file').click());
   $('pinst-file').addEventListener('change', (oEvent) => pPinstFile(oEvent.currentTarget));
   $('pinst-copy').addEventListener('click', () => pCopy($('pinst-command')));
+  $('pinst-terminal').addEventListener('click', (oEvent) => pPinstTerminal(oEvent.currentTarget));
   $('wiz').addEventListener('click', (oEvent) => {
     const oHead = oEvent.target.closest('.wiz-head');
     if (oHead && !oHead.disabled) fWizardToggle(oHead);

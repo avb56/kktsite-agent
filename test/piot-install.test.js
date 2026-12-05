@@ -360,3 +360,19 @@ test('план: ЛМ ЧЗ не пакетом, но отвечает на 5995 (
   assert.equal(oLm.action, 'skip');
   assert.match(oLm.note, /отвечает на порту 5995/);
 });
+
+test('Linux: терминал для установки — первый, что есть; скрипт — команда и пауза', () => {
+  const aHave = new Set(['/usr/bin/konsole', '/usr/bin/xterm']);
+  assert.deepEqual(inst.aFindTerminal({ fExists: (s) => aHave.has(s), sPath: '/usr/local/bin:/usr/bin' }), ['/usr/bin/konsole', ['-e']]);
+  assert.deepEqual(inst.aFindTerminal({ fExists: (s) => s === '/usr/bin/gnome-terminal', sPath: '/usr/bin' }), ['/usr/bin/gnome-terminal', ['--']]);
+  assert.equal(inst.aFindTerminal({ fExists: () => false }), null);
+  const sScript = inst.sTerminalScript("sudo '/n' '/m' piot-install --accept-license");
+  assert.match(sScript, /^#!\/bin\/sh\n/);
+  assert.match(sScript, /\nsudo '\/n' '\/m' piot-install --accept-license\n/);
+  assert.match(sScript, /read _/);
+});
+
+test('окно терминала — только с согласием', async () => {
+  if (process.platform !== 'linux') return;
+  await assert.rejects(inst.pOpenInstallTerminal({ sPack: '/x.zip' }), /Примите условия лицензий/);
+});

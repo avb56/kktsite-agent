@@ -60,7 +60,7 @@ import { oSocksStatus } from './socks.js';
 import { oGetSettings, oPutSettings } from './settings.js';
 import { oPiotStatus, oPutPiot, oTrustPiot, pPiotCheck, pPiotForward, PiotError, sPiotTarget } from './piot.js';
 import { EsmError, pEsmRegister, pEsmSetLm, pEsmState } from './esm.js';
-import { pInstallState, pPackLicense, PiotInstallError, pSavePack, pStartJob, S_ESP_OFFER } from './piot-install.js';
+import { pInstallState, pOpenInstallTerminal, pPackLicense, PiotInstallError, pSavePack, pStartJob, S_ESP_OFFER } from './piot-install.js';
 
 /** Адрес модуля ПИоТ для журнала: какой модуль ответил (тест 25.11.2026) — без логина и пароля. */
 function sPiotLogTarget() {
@@ -399,7 +399,9 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
         }
         if (sPath === '/api/v2/agentPiotInstall' && sMethod === 'POST') {
           const { action, pack, acceptLicense } = await pReadJson(oReq);
-          if (action !== 'install') throw new AgentError(400, "action: 'install' (с pack — путь архива из списка)");
+          // Linux: окно терминала на рабочем столе с командой установки (sudo спросит пароль там).
+          if (action === 'terminal') return fSend(oRes, 200, await pOpenInstallTerminal({ sPack: String(pack || ''), bAccepted: acceptLicense === true }));
+          if (action !== 'install') throw new AgentError(400, "action: 'install' или 'terminal' (с pack — путь архива из списка)");
           if (oRestart?.bInstalling) throw new AgentError(409, 'Установка ТС ПИоТ уже идёт');
           if (!oRestart?.bCan) throw new AgentError(409, 'Сервер запущен не службой — установка ТС ПИоТ невозможна: после неё сервер должен перезапуститься');
           const oJob = await pStartJob({ sPack: String(pack || ''), sDriverVersion, bAccepted: acceptLicense === true, sBy: oReq.socket.remoteAddress || '' });

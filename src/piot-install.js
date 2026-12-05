@@ -786,6 +786,69 @@ function aKnownPacks() {
   });
 }
 
+// Терминалы рабочего стола: как передать им программу (одним путём к скрипту).
+const A_TERMINALS = [
+  ['x-terminal-emulator', ['-e']], ['gnome-terminal', ['--']], ['konsole', ['-e']], ['xfce4-terminal', ['-x']],
+  ['mate-terminal', ['-x']], ['lxterminal', ['-e']], ['xterm', ['-e']],
+];
+
+/** Терминал, который есть в системе: [путь, аргументы] или null. */
+export function aFindTerminal({ fExists = existsSync, sPath = process.env.PATH || '/usr/local/bin:/usr/bin:/bin' } = {}) {
+  const aDirs = [...new Set([...sPath.split(':').filter(Boolean), '/usr/bin', '/bin'])];
+  for (const [sName, aArgs] of A_TERMINALS) {
+    const sDir = aDirs.find((s) => fExists(join(s, sName)));
+    if (sDir) return [join(sDir, sName), aArgs];
+  }
+  return null;
+}
+
+/** Скрипт для окна терминала: команда установки и пауза, чтобы итог не закрылся. */
+export function sTerminalScript(sCommand) {
+  return `#!/bin/sh
+echo 'Установка ТС ПИоТ (сервер кассы). Нужны права администратора — введите пароль, когда sudo спросит.'
+echo
+${sCommand}
+echo
+printf '%s' 'Готово — нажмите Enter, чтобы закрыть окно. '
+read _
+`;
+}
+
+/**
+ * Linux: открыть окно терминала на рабочем столе пользователя службы с
+ * командой установки. Служба агента окна открыть не может (нет связи с
+ * рабочим столом, sudo запрещён — NoNewPrivileges), поэтому терминал
+ * запускает менеджер служб пользователя (systemd-run --user): окно — в его
+ * сеансе, sudo в нём спросит пароль как обычно. Не вышло (нет сеанса,
+ * терминала, рабочий стол не передал DISPLAY) — ошибка, страница оставляет
+ * команду для копирования.
+ */
+export async function pOpenInstallTerminal({ sPack, bAccepted = false }) {
+  if (process.platform !== 'linux') throw new PiotInstallError('Окно терминала — только на Linux');
+  if (!bAccepted) throw new PiotInstallError('Примите условия лицензий устанавливаемых программ — галка перед кнопкой');
+  const oKnown = aKnownPacks().find((o) => o.path === sPack);
+  if (!oKnown) throw new PiotInstallError('Архив не найден — выберите его из списка или загрузите заново');
+  if (oKnown.error) throw new PiotInstallError(oKnown.error);
+  const oJob = oReadJob();
+  if (oJob && ['pending', 'running'].includes(oJob.state)) throw new PiotInstallError('Установка уже идёт');
+  const aTerm = aFindTerminal();
+  if (!aTerm) throw new PiotInstallError('Терминал не найден — выполните команду ниже в терминале сами');
+  const sScript = join(sDataDir(), 'piot-install-terminal.sh');
+  mkdirSync(sDataDir(), { recursive: true });
+  writeFileSync(sScript, sTerminalScript(sCommandFor(sPack)), { mode: 0o700 });
+  chmodSync(sScript, 0o700);
+  const sRuntime = `/run/user/${process.getuid()}`;
+  const { nCode, sOut } = await pRun('systemd-run', ['--user', '--collect', '--quiet', `--unit=kktsite-piot-install-${Date.now()}`,
+    aTerm[0], ...aTerm[1], sScript], {
+    nTimeoutMs: 15e3,
+    oEnv: { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || sRuntime, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || `unix:path=${sRuntime}/bus` },
+  }).catch((oError) => ({ nCode: -1, sOut: oError.message }));
+  if (nCode !== 0) {
+    throw new PiotInstallError(`Окно терминала не открылось (нужен вход в рабочий стол под пользователем сервера кассы): ${sOut.trim().split('\n').pop() || `код ${nCode}`}. Выполните команду ниже в терминале сами`);
+  }
+  return { terminal: basename(aTerm[0]) };
+}
+
 /** Команда Linux для архива sPack: тем же node и main.js, что служба. */
 function sCommandFor(sPack) {
   const oLayout = oInstallLayout();
