@@ -212,6 +212,8 @@ dialog {
   color: var(--text);
   padding: 20px;
 }
+dialog.wide { width: min(820px, calc(100vw - 32px)); }
+#license-text { max-height: 60vh; white-space: pre-wrap; }
 dialog::backdrop { background: rgba(0, 0, 0, .45); }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 520px) { .grid { grid-template-columns: 1fr; } }

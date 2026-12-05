@@ -14,6 +14,7 @@ import { vReadJson, fWriteJson } from './store.js';
 import { fSetVendorData } from './core.js';
 import { fSetSocksServer } from './socks.js';
 import { oLoadShtrihDriver } from './shtrih-drv.js';
+import { sPoscenterInstalled } from './piot-pack.js';
 import { fSetDebug } from './debug.js';
 import { pHttpFetch } from './http-fetch.js';
 
@@ -97,7 +98,8 @@ function fApply(oNew) {
   oQueueOptions.nWaitLimitSec = oNew.cancelWaitingRequestsAfter;
   fSetVendorData(oNew.vendorData);
   fSetSocksServer(oNew.socksServer, { vendorData: oNew.vendorData });
-  oLoadShtrihDriver(oNew.shtrihDriverPath || process.env.KKT_AGENT_SHTRIH_DRIVER || '');
+  // Пути нет — драйвер, который поставил мастер ТС ПИоТ (piot-install.js), если есть.
+  oLoadShtrihDriver(oNew.shtrihDriverPath || process.env.KKT_AGENT_SHTRIH_DRIVER || sPoscenterInstalled());
   fSetDebug(oNew.debugLog);
   // Срок отладочного журнала: по нему выключаем сами и записываем это в настройки.
   if (oDebugTimer) clearTimeout(oDebugTimer);

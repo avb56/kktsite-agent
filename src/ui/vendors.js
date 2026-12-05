@@ -1,0 +1,50 @@
+// Производители ККТ — одна таблица для страницы и сервера: из неё строятся
+// список «ККТ» в окне добавления ККТ и «Производитель ККТ» в мастере ТС ПИоТ
+// (settings.js), по ней же сервер понимает, для кого архив ЕСП (piot-pack.js).
+// Без DOM — проверяется тестами (test/wizard.test.js).
+//
+// id — как vendor в окне ККТ; pack — производитель в архиве ЕСП
+// (piot-pack.js); piot — мастер ТС ПИоТ умеет ставить и настраивать ЕСМ для
+// этой ККТ; esmDriver — как ЕСМ называет драйвер (dkktList: manufacturer);
+// espName — производитель в кабинете ЕСП («Скачать ПО»).
+
+export const A_KKT_VENDORS = [
+  {
+    id: 'atol', name: 'Атол', pack: 'atol', piot: true, kkt: 'ККТ Атол', esmDriver: /атол/i,
+    driverTitle: 'Драйвер ККТ АТОЛ', espName: 'АТОЛ',
+  },
+  {
+    id: 'shtrih', name: 'Штрих-М (Посцентр)', pack: 'poscenter', piot: true, kkt: 'ККТ Штрих-М', esmDriver: /посцентр|poscenter/i,
+    driverTitle: 'Драйвер ККТ Посцентр (fr_drv_ng)', espName: 'Штрих-М (POScenter)',
+  },
+  {
+    id: 'viki', name: 'Вики', pack: 'viki', piot: false, kkt: 'ККТ Вики', esmDriver: /вики|дримкас|кристалл/i,
+    driverTitle: 'Драйвер ККТ Вики', espName: 'Вики',
+  },
+];
+
+export const oKktVendor = (sId) => A_KKT_VENDORS.find((o) => o.id === sId) || null;
+
+/** Производитель ККТ из списка агента: модель Атола — число, Штрих и Вики — строкой. */
+export function sDeviceVendor(oDevice) {
+  const vModel = oDevice?.connectionSettings?.model;
+  if (typeof vModel === 'number') return 'atol';
+  return A_KKT_VENDORS.some((o) => o.id === vModel) ? vModel : '';
+}
+
+/**
+ * ККТ годится для ЕСМ этого производителя: Атол — любая; Штрих-М — только
+ * через драйвер Посцентра (port 'driver'): его модуль ТС ПИоТ (:4042) и есть
+ * связь ЕСМ с ККТ (README, «ТС ПИоТ и ККТ»).
+ */
+export function bPiotDevice(sVendor, oDevice) {
+  if (sDeviceVendor(oDevice) !== sVendor) return false;
+  if (sVendor === 'shtrih') return oDevice.connectionSettings.port === 'driver';
+  return true;
+}
+
+/** Производитель по архиву ЕСП (atol | poscenter | viki). */
+export const sVendorOfPack = (sPack) => A_KKT_VENDORS.find((o) => o.pack === sPack)?.id || '';
+
+/** Производитель по драйверу ККТ, через который её видит ЕСМ («Посцентр 1.9.1-111», «АТОЛ 10.10.9.20»). */
+export const sVendorOfEsmDriver = (sDriver) => A_KKT_VENDORS.find((o) => o.esmDriver.test(String(sDriver || '')))?.id || '';

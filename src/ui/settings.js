@@ -3,7 +3,8 @@
 // activate/deactivateDevice, utils/mapping, settings), поэтому всё, что
 // делается здесь, можно сделать и curl-ом.
 
-import { aWizardSteps, bAtolDevice, bPinstBusy, sEsmShiftState, sLmStatusText } from './wizard.js';
+import { aWizardSteps, bPinstBusy, sDefaultVendor, sEsmShiftState, sLmStatusText, sPiotPortProblem } from './wizard.js';
+import { A_KKT_VENDORS, bPiotDevice, oKktVendor, sDeviceVendor, sVendorOfPack } from './vendors.js';
 
 const S_API = '/api/v2/';
 const N_REFRESH_MS = 3000;
@@ -24,7 +25,8 @@ let aPorts = []; // COM-порты ПК с распознанными ККТ (ag
 // ККТ через kkt-core: Штрих-М и Вики; остальные (модели — числа) — Атол через ДТО.
 const bCore = (vModel) => vModel === 'shtrih' || vModel === 'viki';
 const bShtrih = (vModel) => vModel === 'shtrih';
-const O_VENDOR_NAMES = { shtrih: 'Штрих-М', viki: 'Вики' };
+// Короткие имена производителей (Штрих-М, Вики) — из общей таблицы vendors.js.
+const O_VENDOR_NAMES = Object.fromEntries(A_KKT_VENDORS.filter((o) => o.id !== 'atol').map((o) => [o.id, o.kkt.replace(/^ККТ /, '')]));
 const sModelName = (vModel) => O_VENDOR_NAMES[vModel] ?? (String(vModel) === '500' ? 'Атол' : sDescribe('model', vModel));
 // Каналы Штриха-М (режим USB Посцентра) — подписи на странице.
 const O_SHTRIH_CHANNELS = {
@@ -1358,11 +1360,16 @@ function fEsmFillDevices() {
   const sWas = $('esm-device').value;
   const aOptions = aDevices.map((o) => new Option(`${o.name} (#${o.id})${o.isActive ? '' : ' — не подключена'}`, o.id));
   $('esm-device').replaceChildren(...aOptions);
-  // ЕСМ — пока только с ККТ АТОЛ: по умолчанию — АТОЛ.
-  const aAtol = aDevices.filter(bAtolDevice);
-  const oDefault = aAtol.find((o) => o.isDefault) ?? aAtol[0] ?? aDevices.find((o) => o.isDefault) ?? aDevices[0];
+  // По умолчанию — ККТ, с которой работает ЕСМ: выбранного в мастере
+  // производителя (Штрих-М — через драйвер Посцентра), иначе любого, кого мастер умеет.
+  const sVendor = sWizVendor();
+  sWizVendorShown = sVendor;
+  const bGood = (o) => bPiotDevice(sVendor, o);
+  // Подключённые — первыми: ЕСМ видит только их.
+  const aGood = aDevices.filter(bGood).sort((oA, oB) => Number(oB.isActive) - Number(oA.isActive));
+  const oDefault = aGood.find((o) => o.isDefault) ?? aGood[0] ?? aDevices.find((o) => o.isDefault) ?? aDevices[0];
   const oWas = aDevices.find((o) => o.id === sWas);
-  $('esm-device').value = oWas && (bAtolDevice(oWas) || !aAtol.length) ? sWas : oDefault?.id ?? '';
+  $('esm-device').value = oWas && (bGood(oWas) || !aGood.length) ? sWas : oDefault?.id ?? '';
   $('esm-device-row').hidden = aDevices.length < 2;
   if ($('esm-device').value !== sWas && oEsm) pLoadEsm();
   else fRenderWizard();
@@ -1558,8 +1565,15 @@ function fRenderPinst(o) {
     return oLi;
   }));
   const bCanInstall = !bBusy && !o.error && Boolean(o.pack) && !o.pack.error && bLeft;
+  // Перед установкой — согласие с условиями (ставим чужие программы): без галки
+  // кнопки нет и команда не показана (в ней --accept-license).
+  const bConsent = $('pinst-consent').checked;
+  $('pinst-consent-row').hidden = !bCanInstall;
+  $('pinst-driver-terms').textContent = o.pack?.vendor === 'poscenter' ? 'условия драйвера Посцентра (fr_drv_ng),'
+    : 'лицензия драйвера ККТ АТОЛ (принимается в его установщике),';
   $('pinst-run-row').hidden = !(bCanInstall && o.platform === 'windows');
-  $('pinst-command-row').hidden = !(bCanInstall && o.platform === 'linux' && o.command);
+  $('pinst-run').disabled = !bConsent;
+  $('pinst-command-row').hidden = !(bCanInstall && bConsent && o.platform === 'linux' && o.command);
   $('pinst-command').textContent = o.command || '';
   $('pinst-log-box').hidden = !o.log;
   $('pinst-log').textContent = o.log || '';
@@ -1574,7 +1588,8 @@ async function pLoadPinst(oButton) {
   if (oButton) fButtonBusy(oButton, true);
   try {
     const sPack = oPinst && !bPinstBusy(oPinst) ? $('pinst-pack').value : '';
-    const o = await pApi('GET', `agentPiotInstall${sPack ? `?pack=${encodeURIComponent(sPack)}` : ''}`);
+    const sVendor = oKktVendor(sWizVendor())?.pack || '';
+    const o = await pApi('GET', `agentPiotInstall?vendor=${sVendor}${sPack ? `&pack=${encodeURIComponent(sPack)}` : ''}`);
     // Установка закончилась (Windows — агент вернулся из режима установки,
     // Linux — команда перезапустила службу): страницу целиком — драйвер новый.
     if (bPinstWasRunning && !bPinstBusy(o)) {
@@ -1604,7 +1619,7 @@ async function pPinstRun(oButton) {
     + 'касса не сможет печатать несколько минут. Установщики работают без окон, по окончании сервер перезапустится сам.', 'Установить')) return;
   fButtonBusy(oButton, true);
   try {
-    await pApi('POST', 'agentPiotInstall', { action: 'install', pack: oPinst.pack.path });
+    await pApi('POST', 'agentPiotInstall', { action: 'install', pack: oPinst.pack.path, acceptLicense: $('pinst-consent').checked });
     oNotify.info('Установка ТС ПИоТ начинается — сервер кассы перезапускается');
     bPinstWasRunning = true;
     fRenderPinst({ ...oPinst, installing: true });
@@ -1613,6 +1628,24 @@ async function pPinstRun(oButton) {
     oNotify.error(oError.message);
   } finally {
     fButtonBusy(oButton, false);
+  }
+}
+
+/** Лицензионное соглашение ЕСМ — из выбранного архива (Linux); нет текста — оферта АО «ЕСП». */
+async function pShowLicense() {
+  const oPack = oPinst?.pack;
+  try {
+    const o = await pApi('GET', `agentPiotInstall?license=1&pack=${encodeURIComponent(oPack?.path || '')}`);
+    if (!o.text) {
+      oNotify.info('Текст соглашения ЕСМ — внутри его установщика; открываю оферту АО «ЕСП», на которую оно ссылается');
+      window.open(o.offer, '_blank', 'noopener');
+      return;
+    }
+    $('license-pack').textContent = oPack.name;
+    $('license-text').textContent = o.text;
+    $('license-dialog').showModal();
+  } catch (oError) {
+    oNotify.error(oError.message);
   }
 }
 
@@ -1663,12 +1696,71 @@ async function pPinstFile(oInput) {
 const sWizOpen = new Set(); // пройденные шаги, раскрытые щелчком
 const sWizClosed = new Set(); // текущий или с ошибкой, свёрнутый щелчком
 let sWizCurrent = '';
-const oWizFind = { busy: false, done: false, found: [], error: '' }; // поиск ККТ АТОЛ
+const oWizFind = { busy: false, done: false, found: [], error: '' }; // поиск ККТ производителя
+// Производитель ККТ мастера: выбранный руками — в браузере; нет — по ЕСМ, ККТ, архиву (sDefaultVendor).
+const S_WIZ_VENDOR_KEY = 'kktsite-agent.wizVendor';
+let sWizVendorPicked = '';
+try { sWizVendorPicked = localStorage.getItem(S_WIZ_VENDOR_KEY) || ''; } catch { /* без хранилища — по умолчанию */ }
+
+function sWizVendor() {
+  if (oKktVendor(sWizVendorPicked)?.piot) return sWizVendorPicked;
+  // ККТ — подключённая: выбранная для ЕСМ, иначе любая, с которой мастер умеет работать.
+  const oSelected = aDevices.find((o) => o.id === fEsmDeviceId() && o.isActive);
+  const oActive = oSelected || aDevices.find((o) => o.isActive && A_KKT_VENDORS.some((oV) => oV.piot && bPiotDevice(oV.id, o)));
+  return sDefaultVendor({ oEsm, oDevice: oActive, oPack: oPinst?.pack });
+}
+
+/** Список «Производитель ККТ»: кого мастер умеет — выбираемы, остальные — «скоро». */
+function fRenderWizardVendors() {
+  const oSelect = $('wiz-vendor');
+  const sNow = sWizVendor();
+  if (!oSelect.options.length) {
+    oSelect.replaceChildren(...A_KKT_VENDORS.map((o) => {
+      const oOption = new Option(o.piot ? o.name : `${o.name} — скоро`, o.id);
+      oOption.disabled = !o.piot;
+      return oOption;
+    }));
+  }
+  oSelect.value = sNow;
+  oSelect.disabled = bPinstBusy(oPinst);
+  $('wiz-pack-vendor').textContent = oKktVendor(sNow).espName;
+}
+
+function fPickWizardVendor(sId) {
+  sWizVendorPicked = sId;
+  try { localStorage.setItem(S_WIZ_VENDOR_KEY, sId); } catch { /* не запомнится */ }
+  fWizardVendorChanged(sId);
+}
+
+let sWizVendorShown = ''; // производитель, под которого выбраны ККТ для ЕСМ и архив
+
+/** Сменился производитель (руками или по умолчанию — ЕСМ увидел ККТ): ККТ для ЕСМ и архив — под него. */
+function fWizardVendorChanged(sId) {
+  sWizVendorShown = sId;
+  Object.assign(oWizFind, { busy: false, done: false, found: [], error: '' });
+  // ККТ для ЕСМ — заново под производителя (сменилась — перечитает ЕСМ).
+  sEsmDevicesSeen = '';
+  fEsmFillDevices();
+  // Выбран архив другого производителя, а подходящий есть в списке — взять его.
+  const oMatch = oPinst?.packs?.find((o) => !o.error && sVendorOfPack(o.vendor) === sId);
+  if (oMatch && oPinst.pack?.path !== oMatch.path && !bPinstBusy(oPinst)) {
+    $('pinst-pack').value = oMatch.path;
+    pLoadPinst();
+  }
+}
 const O_WIZ_MARK = { done: '✓', failed: '✗' };
 const oSpin = () => Object.assign(document.createElement('span'), { className: 'spin' });
 
 function fRenderWizard() {
-  const aSteps = aWizardSteps({ oPinst, oEsm, aDevices, sDeviceId: fEsmDeviceId(), oFind: oWizFind });
+  const sVendor = sWizVendor();
+  // Производитель по умолчанию сменился (ЕСМ увидел ККТ) — ККТ для ЕСМ и архив под него.
+  if (sWizVendorShown && sVendor !== sWizVendorShown) {
+    fWizardVendorChanged(sVendor);
+    return;
+  }
+  fRenderWizardVendors();
+  const bDriver = sVendor !== 'shtrih' || !sWizardShtrihDriverProblem();
+  const aSteps = aWizardSteps({ oPinst, oEsm, aDevices, sDeviceId: fEsmDeviceId(), oFind: oWizFind, sVendor, bDriver });
   // Перешли к другому шагу — свёрнутое руками снова раскрывается само.
   const sCurrent = aSteps.find((o) => o.state !== 'done')?.id || '';
   if (sCurrent !== sWizCurrent) {
@@ -1690,8 +1782,8 @@ function fRenderWizard() {
     oHead.disabled = oStep.state === 'todo';
     oHead.setAttribute('aria-expanded', String(bOpen));
   });
-  // Дошли до ККТ, а для ЕСМ не выбрана ККТ АТОЛ — сразу ищем.
-  if (sWizCurrent === 'kkt' && !bAtolDevice(aDevices.find((o) => o.id === fEsmDeviceId())) && !oWizFind.busy && !oWizFind.done) pWizardFindAtol();
+  // Дошли до ККТ, а для ЕСМ не выбрана ККТ этого производителя — сразу ищем.
+  if (sWizCurrent === 'kkt' && !bPiotDevice(sVendor, aDevices.find((o) => o.id === fEsmDeviceId())) && !oWizFind.busy && !oWizFind.done) pWizardFindKkt();
   fRenderWizardKkt();
 }
 
@@ -1704,56 +1796,107 @@ function fWizardToggle(oHead) {
   fRenderWizard();
 }
 
-/** Шаг «ККТ АТОЛ»: найденные ККТ — одной кнопкой «Подключить». */
+/**
+ * Найденные ККТ производителя для мастера: [{ description, found, conn }].
+ * Атол — по USB; Штрих-М — адрес для драйвера Посцентра (сеть USB через сеть
+ * этого компьютера — tcp; VCOM — serial): ЕСМ видит Штрих только через драйвер.
+ */
+function aWizardFound(sVendor) {
+  if (sVendor === 'shtrih') {
+    const mOut = new Map();
+    for (const o of oWizFind.found) {
+      if (o.heldBy) continue;
+      let sUri = '';
+      if ((o.channel === 'rndis' && o.osNet) || (o.channel === 'driver' && !o.com)) sUri = S_DRIVER_URI_NET;
+      else if (o.com && ['vcom', 'driver'].includes(o.channel)) sUri = sDriverUriCom(o.com);
+      const sWhere = sUri === S_DRIVER_URI_NET ? 'сеть USB' : o.com;
+      if (sUri && !mOut.has(sUri)) mOut.set(sUri, { description: `${o.name || 'Штрих-М'} — ${sWhere}`, found: o, conn: { port: 'driver', driverUri: sUri } });
+    }
+    return [...mOut.values()];
+  }
+  return oWizFind.found.filter((o) => !o.heldBy).map((o) => ({ description: o.description || o.com, found: o, conn: { port: 'usb', usbDevice: o.usbDevice || 'auto', com: '' } }));
+}
+
+/** Штрих-М уже добавлен, но не через драйвер: его — перевести на драйвер (а не добавлять второй). */
+function oWizardShtrihElsewhere() {
+  const oSelected = aDevices.find((o) => o.id === fEsmDeviceId());
+  const aShtrih = aDevices.filter((o) => sDeviceVendor(o) === 'shtrih' && o.connectionSettings.port !== 'driver');
+  return (oSelected && aShtrih.includes(oSelected)) ? oSelected : aShtrih[0] || null;
+}
+
+/** Драйвер Посцентра не загружен — текст ('' — загружен). */
+function sWizardShtrihDriverProblem() {
+  if (oServerInfo.shtrihDriverPath && !oServerInfo.shtrihDriverError) return '';
+  return `Драйвер Посцентра не загружен${oServerInfo.shtrihDriverError ? `: ${oServerInfo.shtrihDriverError}` : ''}. Его ставит шаг «Установка» (из архива ЕСП для Штрих-М); поставлен вручную — укажите путь на вкладке «Общие».`;
+}
+
+/** Шаг «ККТ»: найденные ККТ — одной кнопкой «Подключить». */
 function fRenderWizardKkt() {
-  const aNew = oWizFind.found.filter((o) => !o.heldBy);
+  const sVendor = sWizVendor();
+  const oVendor = oKktVendor(sVendor);
+  const aNew = aWizardFound(sVendor);
   const oDevice = aDevices.find((o) => o.id === fEsmDeviceId());
   const oState = $('wiz-kkt-state');
   let bError = false;
-  const bHave = Boolean(oDevice && bAtolDevice(oDevice));
+  let sAdd = 'Подключить';
+  const bHave = Boolean(oDevice && bPiotDevice(sVendor, oDevice));
+  const oMove = sVendor === 'shtrih' && !bHave ? oWizardShtrihElsewhere() : null;
+  const sDriver = sVendor === 'shtrih' ? sWizardShtrihDriverProblem() : '';
+  const sPort = sPiotPortProblem(oEsm, sVendor);
   if (bHave) {
     if (oEsm?.kkt) oState.textContent = `ККТ «${oDevice.name}» подключена, ЕСМ её видит: ${oEsm.kkt.model}, ЗН ${oEsm.kkt.serial}.`;
     else {
-      oState.textContent = oDevice.isActive ? $('esm-state').textContent
+      oState.textContent = sPort ? `${sPort[0].toUpperCase()}${sPort.slice(1)}.`
+        : oDevice.isActive ? (sDriver || $('esm-state').textContent)
         : `ККТ «${oDevice.name}» добавлена, но не подключена${oDevice.lastError ? `: ${oDevice.lastError}` : ''}. Нажмите «Подключить»; не выходит — проверьте кабель и питание, или что ККТ не занята другой программой.`;
       bError = true;
     }
+  } else if (sDriver) {
+    oState.textContent = sDriver;
+    bError = true;
+  } else if (oMove) {
+    oState.textContent = `ККТ «${oMove.name}» добавлена с другим каналом связи — ЕСМ видит Штрих-М только через драйвер Посцентра. Переведите её на драйвер (адрес найдётся сам).`;
+    sAdd = 'Перевести на драйвер Посцентра';
   } else if (oWizFind.busy) {
-    oState.replaceChildren(oSpin(), ' Ищу ККТ АТОЛ…');
+    oState.replaceChildren(oSpin(), ` Ищу ${oVendor.kkt}…`);
   } else if (oWizFind.error) {
     oState.textContent = oWizFind.error;
     bError = true;
   } else if (oWizFind.done && !aNew.length) {
-    oState.textContent = 'ККТ АТОЛ не найдена по USB — проверьте, что она включена и подключена кабелем, затем нажмите «Искать снова». ККТ на COM-порту или в сети — «Другое подключение…».';
+    oState.textContent = sVendor === 'shtrih'
+      ? 'Свободный Штрих-М не найден: ККТ должна быть в сети USB через сеть этого компьютера (RNDIS) или на COM-порту в режиме VCOM. Проверьте кабель и питание, затем «Искать снова»; иначе — «Другое подключение…».'
+      : 'ККТ АТОЛ не найдена по USB — проверьте, что она включена и подключена кабелем, затем нажмите «Искать снова». ККТ на COM-порту или в сети — «Другое подключение…».';
     bError = true;
   } else if (aNew.length === 1) {
-    oState.textContent = `Найдена ККТ АТОЛ: ${aNew[0].description || aNew[0].com}.`;
+    oState.textContent = `Найдена ${oVendor.kkt}: ${aNew[0].description}${sVendor === 'shtrih' ? ' — подключится через драйвер Посцентра' : ''}.`;
   } else if (aNew.length > 1) {
-    oState.textContent = 'Найдено несколько ККТ АТОЛ — выберите ту, что будет работать с ЕСМ:';
+    oState.textContent = `Найдено несколько: выберите ${oVendor.kkt}, которая будет работать с ЕСМ:`;
   } else {
     oState.textContent = '';
   }
   oState.className = bError ? 'state error' : 'state';
   const sWas = $('wiz-kkt-list').querySelector('input:checked')?.value;
-  $('wiz-kkt-list').replaceChildren(...(!bHave && aNew.length > 1 ? aNew.map((oFound, nIndex) => {
+  $('wiz-kkt-list').replaceChildren(...(!bHave && !oMove && !sDriver && aNew.length > 1 ? aNew.map((oItem, nIndex) => {
     const oLabel = document.createElement('label');
     const oRadio = Object.assign(document.createElement('input'), { type: 'radio', name: 'wiz-kkt', value: String(nIndex) });
     oRadio.checked = sWas === String(nIndex);
-    oLabel.append(oRadio, ` ${oFound.description || oFound.com}`);
+    oLabel.append(oRadio, ` ${oItem.description}`);
     return oLabel;
   }) : []));
-  $('wiz-kkt-add').hidden = bHave ? oDevice.isActive : !aNew.length;
-  $('wiz-kkt-find').hidden = bHave;
+  $('wiz-kkt-add').textContent = sAdd;
+  $('wiz-kkt-add').hidden = bHave ? oDevice.isActive : (Boolean(sDriver) || (!oMove && !aNew.length));
+  $('wiz-kkt-find').hidden = bHave || Boolean(oMove) || Boolean(sDriver);
   $('wiz-kkt-find').disabled = oWizFind.busy;
 }
 
-async function pWizardFindAtol() {
+async function pWizardFindKkt() {
   if (oWizFind.busy) return;
+  const sModel = sWizVendor();
   oWizFind.busy = true;
   oWizFind.error = '';
   fRenderWizard();
   try {
-    oWizFind.found = (await pApi('GET', 'agentFind')).filter((o) => o.model === 'atol' && !o.error);
+    oWizFind.found = (await pApi('GET', 'agentFind')).filter((o) => o.model === sModel && !o.error);
   } catch (oError) {
     oWizFind.found = [];
     oWizFind.error = `Поиск не удался: ${oError.message}`;
@@ -1764,28 +1907,56 @@ async function pWizardFindAtol() {
   }
 }
 
-/** Добавить найденную ККТ АТОЛ и подключить: как «Новая ККТ» с каналом USB. */
-async function pWizardAddAtol(oButton) {
-  // ККТ АТОЛ уже добавлена, но не подключена — только подключить.
+/** Подключить ККТ (уже добавленную), отметить готовое и перечитать ЕСМ. */
+async function pWizardActivate(oButton, oDevice, sDone) {
+  fButtonBusy(oButton, true);
+  try {
+    await pApi('POST', `activateDevice?deviceID=${encodeURIComponent(oDevice.id)}`);
+    oNotify.success(sDone);
+  } catch (oError) {
+    oNotify.error(`ККТ не подключилась: ${oError.message}`);
+  } finally {
+    fButtonBusy(oButton, false);
+    await pRefreshDevices().catch(() => {});
+    await pLoadEsm();
+  }
+}
+
+/** Добавить найденную ККТ производителя и подключить: как «Новая ККТ» (Атол — USB, Штрих-М — через драйвер Посцентра). */
+async function pWizardAddKkt(oButton) {
+  const sVendor = sWizVendor();
   const oDevice = aDevices.find((o) => o.id === fEsmDeviceId());
-  if (oDevice && bAtolDevice(oDevice)) {
-    fButtonBusy(oButton, true);
-    try {
-      await pApi('POST', `activateDevice?deviceID=${encodeURIComponent(oDevice.id)}`);
-      oNotify.success(`ККТ «${oDevice.name}» подключена`);
-    } catch (oError) {
-      oNotify.error(`ККТ не подключилась: ${oError.message}`);
-    } finally {
-      fButtonBusy(oButton, false);
-      await pRefreshDevices().catch(() => {});
-      await pLoadEsm();
-    }
+  // Уже добавлена, но не подключена — только подключить.
+  if (oDevice && bPiotDevice(sVendor, oDevice)) {
+    await pWizardActivate(oButton, oDevice, `ККТ «${oDevice.name}» подключена`);
     return;
   }
-  const aNew = oWizFind.found.filter((o) => !o.heldBy);
+  // Штрих-М с другим каналом — перевести на драйвер: отключить, сменить порт, подключить.
+  const oMove = sVendor === 'shtrih' ? oWizardShtrihElsewhere() : null;
+  if (oMove) {
+    const sUri = aWizardFound('shtrih')[0]?.conn.driverUri
+      || (oMove.connectionSettings.port === 'rndis' ? S_DRIVER_URI_NET : oMove.connectionSettings.com ? sDriverUriCom(oMove.connectionSettings.com) : S_DRIVER_URI_NET);
+    if (!await pConfirm(`Перевести ККТ «${oMove.name}» на драйвер Посцентра (${sUri})? ККТ на минуту отключится.`, 'Перевести')) return;
+    fButtonBusy(oButton, true);
+    try {
+      if (oMove.isActive) await pApi('POST', `deactivateDevice?deviceID=${encodeURIComponent(oMove.id)}`);
+      await pApi('PUT', `devices/${encodeURIComponent(oMove.id)}`, {
+        id: oMove.id, name: oMove.name, connectionSettings: { ...oMove.connectionSettings, port: 'driver', driverUri: sUri },
+      });
+      if (fEsmDeviceId() !== oMove.id) await pApi('POST', `setDefaultDevice?deviceID=${encodeURIComponent(oMove.id)}`).catch(() => {});
+    } catch (oError) {
+      oNotify.error(oError.message);
+      fButtonBusy(oButton, false);
+      await pRefreshDevices().catch(() => {});
+      return;
+    }
+    await pWizardActivate(oButton, oMove, `ККТ «${oMove.name}» подключена через драйвер Посцентра`);
+    return;
+  }
+  const aNew = aWizardFound(sVendor);
   const nPick = aNew.length > 1 ? Number($('wiz-kkt-list').querySelector('input:checked')?.value ?? -1) : 0;
-  const oFound = aNew[nPick];
-  if (!oFound) {
+  const oItem = aNew[nPick];
+  if (!oItem) {
     oNotify.warning('Выберите ККТ');
     return;
   }
@@ -1793,12 +1964,17 @@ async function pWizardAddAtol(oButton) {
   let oAdded = null;
   try {
     const oBase = await pApi('GET', 'utils/deviceParametersStruct');
-    const oConn = { ...oBase.connectionSettings, model: 500, ofdChannel: oBase.connectionSettings.ofdChannel || 'auto' };
+    const oConn = { ...oBase.connectionSettings, ofdChannel: oBase.connectionSettings.ofdChannel || 'auto' };
     delete oConn.channel;
-    // Атол — всегда по USB (не COM): одна ККТ — «авто», несколько — своё
-    // USB-устройство (Linux; на Windows драйвер выбирает сам).
-    Object.assign(oConn, { port: 'usb', usbDevice: (aNew.length > 1 && oFound.usbDevice) || 'auto', com: '' });
-    oAdded = await pApi('POST', 'devices', { name: 'АТОЛ', connectionSettings: oConn });
+    if (sVendor === 'atol') {
+      // Атол — всегда по USB (не COM): одна ККТ — «авто», несколько — своё
+      // USB-устройство (Linux; на Windows драйвер выбирает сам).
+      Object.assign(oConn, { model: 500, port: 'usb', usbDevice: (aNew.length > 1 && oItem.found.usbDevice) || 'auto', com: '' });
+    } else {
+      Object.assign(oConn, { model: sVendor, ...oItem.conn });
+    }
+    const sName = sVendor === 'atol' ? 'АТОЛ' : (oItem.found.name || O_VENDOR_NAMES[sVendor]).replace(/, з\/н:.*$/, '');
+    oAdded = await pApi('POST', 'devices', { name: sName, connectionSettings: oConn });
     sConnecting.add(oAdded.id);
     sBusy.add(oAdded.id);
     await pRefreshDevices().catch(() => {});
@@ -1999,8 +2175,12 @@ async function pStart() {
     const oHead = oEvent.target.closest('.wiz-head');
     if (oHead && !oHead.disabled) fWizardToggle(oHead);
   });
-  $('wiz-kkt-find').addEventListener('click', () => pWizardFindAtol());
-  $('wiz-kkt-add').addEventListener('click', (oEvent) => pWizardAddAtol(oEvent.currentTarget));
+  $('wiz-kkt-find').addEventListener('click', () => pWizardFindKkt());
+  $('wiz-kkt-add').addEventListener('click', (oEvent) => pWizardAddKkt(oEvent.currentTarget));
+  $('wiz-vendor').addEventListener('change', (oEvent) => fPickWizardVendor(oEvent.currentTarget.value));
+  $('pinst-consent').addEventListener('change', () => oPinst && fRenderPinst(oPinst));
+  $('pinst-license-show').addEventListener('click', (oEvent) => { oEvent.preventDefault(); pShowLicense(); });
+  $('device-form').elements.vendor.replaceChildren(...A_KKT_VENDORS.map((o) => new Option(o.name, o.id)));
   $('wiz-kkt-other').addEventListener('click', () => fOpenDeviceDialog(null, 'atol').catch((oError) => oNotify.error(oError.message)));
   $('notify').addEventListener('mouseenter', fNotifyPause);
   $('notify').addEventListener('mouseleave', () => { if (aNotifyQueue.length) fNotifyResume(); });

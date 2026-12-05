@@ -1,8 +1,11 @@
-// Установка ТС ПИоТ «ЕСМ» АО «ЕСП» из агента — «под ключ» (итерация 1: ККТ
-// АТОЛ, Windows и Linux). Пользователь только скачивает архив в кабинете ЕСП
-// (piot-pack.js), остальное — здесь, по шагам:
-//   1. драйвер ККТ АТОЛ с компонентами для ЕСМ (служба atol-grpc-service),
-//      той же разрядности, что сервер кассы;
+// Установка ТС ПИоТ «ЕСМ» АО «ЕСП» из агента — «под ключ» (ККТ АТОЛ и
+// Штрих-М через драйвер Посцентра, Windows и Linux). Пользователь только
+// скачивает архив в кабинете ЕСП (piot-pack.js) и принимает условия лицензий
+// (галка на странице, --accept-license у команды), остальное — здесь, по шагам:
+//   1. драйвер ККТ той же разрядности, что сервер кассы: АТОЛ — с
+//      компонентами для ЕСМ (служба atol-grpc-service); Посцентр — библиотека
+//      fr_drv_ng с модулем ТС ПИоТ, распаковывается в sPoscenterDir (её
+//      грузит агент, модуль поднимает :4042 в его процессе);
 //   2. ЕСМ; 3. контроллер ЛМ ЧЗ;
 //   4. ЛМ ЧЗ — с официальной страницы оператора «Честного знака», логин и
 //      пароль admin (как по умолчанию у ЕСМ), сервер https://rsapi.crpt.ru;
@@ -27,14 +30,14 @@
 
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, chownSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, chownSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline, rmSync } from './fsx.js';
 import { pHttpFetch } from './http-fetch.js';
-import { aFindPacks, nCompareDotted, oReadPack, S_PACK_RE, sDebArch } from './piot-pack.js';
+import { aFindPacks, nCompareDotted, oReadPack, S_PACK_RE, sDebArch, sPoscenterDir } from './piot-pack.js';
 import { fWriteJson, sDataDir, vReadJson } from './store.js';
 import { aZipEntries, pExtractZip } from './unzip.js';
 import { pDownload, pFetchText } from './update.js';
@@ -151,6 +154,23 @@ async function pEsmVersion() {
  * узнать её без реестра нет).
  */
 export async function pInstalled({ sPlatform = process.platform, sDriverVersion = '' } = {}) {
+  const oHave = await pInstalledCore({ sPlatform, sDriverVersion });
+  oHave.poscenter = sPoscenterVersion({ sPlatform });
+  return oHave;
+}
+
+/** Версия драйвера Посцентра, поставленного агентом ('' — нет; true — стоит, версия неизвестна). */
+export function sPoscenterVersion({ sPlatform = process.platform, sDir = sPoscenterDir({ sPlatform }) } = {}) {
+  try {
+    return readFileSync(join(sDir, S_POSCENTER_VERSION), 'utf8').trim() || true;
+  } catch { /* не ставили — может, поставили руками */ }
+  const sLib = sPlatform === 'win32' ? 'classic_fr_drv_ng.dll' : 'libclassic_fr_drv_ng.so';
+  return existsSync(join(sDir, sLib)) ? true : '';
+}
+
+const S_POSCENTER_VERSION = '.kktsite-version';
+
+async function pInstalledCore({ sPlatform, sDriverVersion }) {
   if (sPlatform === 'linux') {
     const o = await pDebVersions(['libfptr10', 'atol-grpc-service', 'esm', 'esm-lm-controller', 'regime']);
     return {
@@ -197,9 +217,13 @@ export function aPiotPlan(oPack, oHave, { sLmFile = '' } = {}) {
   // Драйвер: та же версия, но без службы для ЕСМ (обычный драйвер АТОЛ) —
   // переставить: компонент «Интеграционные компоненты для ЕСМ» нужен ЕСМ.
   const oDriver = oHave.driver || {};
-  const sBits = oPack.driver?.bits ? `, ${oPack.driver.bits} бита` : '';
-  fVersioned('driver', 'Драйвер ККТ АТОЛ', oPack.driver, oDriver.version && oDriver.grpc ? oDriver.version : '', sBits);
-  if (oDriver.version && !oDriver.grpc) aSteps[0].note = `установлен ${oDriver.version} без компонентов для ЕСМ — переустановка`;
+  if (oPack.vendor === 'poscenter') {
+    fVersioned('driver', 'Драйвер ККТ Посцентр', oPack.driver, oHave.poscenter || '', oPack.driver?.arch ? `, ${oPack.driver.arch}` : '');
+  } else {
+    const sBits = oPack.driver?.bits ? `, ${oPack.driver.bits} бита` : '';
+    fVersioned('driver', 'Драйвер ККТ АТОЛ', oPack.driver, oDriver.version && oDriver.grpc ? oDriver.version : '', sBits);
+    if (oDriver.version && !oDriver.grpc) aSteps[0].note = `установлен ${oDriver.version} без компонентов для ЕСМ — переустановка`;
+  }
   fVersioned('esm', 'ЕСМ', oPack.esm, oHave.esm);
   fVersioned('controller', 'Контроллер ЛМ ЧЗ', oPack.controller, oHave.controller);
   const oLm = {
@@ -332,6 +356,10 @@ export function sSignatureProblem(sOutput, aSigners = A_SIGNERS) {
 // ЧЗ в архиве 1.6.3.0.123 не подписан (в 1.6.4.3 — уже подписан).
 const O_KNOWN_UNSIGNED = {
   e5f30c9ed0233bd2c02ae712f642071748656be5a44278266574353a24fe6af4: 'esm-lm-controller_1.6.3.0-windows-setup.exe (esmpack_windows_1.6.3.0.123)',
+  // Драйвер Посцентра fr_drv_ng: библиотеки без подписи, агент грузит их в
+  // свой процесс (SYSTEM на Windows) — только проверенные архивы.
+  b7f5c4504f8ff7b15cc93eb49b476b71fd74e1dd7bdde18fc6d0cd16eede647c: 'fr_drv_ng_linux_1.9.1-111.zip (esmpack_linux64_1.6.4.3.640)',
+  '6d07079028e283433e20a9a87f4be0cb6276d798e4a57bb7137569e49bc06130': 'fr_drv_ng_windows_1.9.1-134.zip (esmpack_windows_1.6.4.3.754)',
 };
 
 /** SHA-256 файла потоком (установщики — сотни мегабайт). */
@@ -457,6 +485,44 @@ async function pLmDownload(sWork, fJobLog, oOpts) {
   return sFile;
 }
 
+/**
+ * Драйвер Посцентра: внешний архив fr_drv_ng_<ос>_<в>.zip (только известный —
+ * библиотеки без подписи) → вложенный под архитектуру → dist/<сборка>/<арх>/… в
+ * sDir. Windows: из dynamic/ — прямо в sDir (там агент ищет
+ * classic_fr_drv_ng.dll). Файлы — через временное имя и переименование:
+ * агент на Linux может держать старую библиотеку открытой.
+ */
+export async function pInstallPoscenter(sOuter, oDriver, sWork, fJobLog, { sDir = sPoscenterDir(), fKnown = bKnownUnsigned } = {}) {
+  const sSha256 = await pSha256(sOuter);
+  if (!fKnown(sSha256)) {
+    throw new Error(`эту версию драйвера Посцентра (${basename(sOuter)}, SHA-256 ${sSha256.slice(0, 12)}…) сервер кассы ещё не проверял — `
+      + 'установите драйвер вручную и укажите путь к нему на вкладке «Общие»');
+  }
+  fJobLog(`${basename(sOuter)}: проверенный архив драйвера (SHA-256 ${sSha256.slice(0, 12)}…)`);
+  const rInner = new RegExp(`(^|/)fr_drv_ng_[a-z]+_${oDriver.arch}_[^/]*\\.zip$`, 'i');
+  const sInnerName = aZipEntries(sOuter).map((o) => o.sName).find((s) => rInner.test(s));
+  if (!sInnerName) throw new Error(`в архиве драйвера нет сборки для ${oDriver.arch}`);
+  const sUnpack = join(sWork, 'fr_drv_ng');
+  await pExtractZip(sOuter, sUnpack, (s) => s === sInnerName);
+  const sInner = join(sUnpack, ...sInnerName.split('/'));
+  const rFile = new RegExp(`^dist/[^/]+/${oDriver.arch}/(.+[^/])$`);
+  const aFiles = aZipEntries(sInner).map((o) => o.sName).filter((s) => rFile.test(s));
+  if (!aFiles.length) throw new Error(`в архиве ${basename(sInnerName)} нет файлов драйвера`);
+  const sFiles = join(sWork, 'fr_drv_ng_files');
+  await pExtractZip(sInner, sFiles, (s) => aFiles.includes(s));
+  mkdirSync(sDir, { recursive: true });
+  for (const sName of aFiles) {
+    const sRel = rFile.exec(sName)[1].replace(/^dynamic\//, '');
+    const sTo = join(sDir, ...sRel.split('/'));
+    mkdirSync(dirname(sTo), { recursive: true });
+    copyFileSync(join(sFiles, ...sName.split('/')), `${sTo}.new`);
+    if (process.platform !== 'win32') chmodSync(`${sTo}.new`, /\.(h|i|html|py|lib)$/.test(sRel) ? 0o644 : 0o755);
+    renameSync(`${sTo}.new`, sTo);
+  }
+  writeFileSync(join(sDir, S_POSCENTER_VERSION), `${oDriver.version}\n`);
+  fJobLog(`Драйвер Посцентра ${oDriver.version}: ${aFiles.length} файлов в ${sDir}`);
+}
+
 /** Подождать, пока порт начнёт отвечать (до nWaitMs). */
 async function pWaitPort(nPort, nWaitMs) {
   const nUntil = Date.now() + nWaitMs;
@@ -483,6 +549,7 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
   oJob.startedAt = new Date().toISOString();
   fSaveJob(oJob);
   fJobLog(`Установка из ${oPack.name}: ${aTodo.map((o) => o.title).join(', ') || 'всё уже установлено'}`);
+  fLogConsent(oJob, fJobLog);
   const aWarnings = [];
   try {
     const aWant = aTodo.map((o) => oPack[o.id]?.name).filter(Boolean);
@@ -494,7 +561,9 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
       oStep.status = 'running';
       fSaveJob(oJob);
       try {
-        if (sPlatform === 'win32') {
+        if (oStep.id === 'driver' && oPack.vendor === 'poscenter') {
+          await pInstallPoscenter(join(sWork, ...oPack.driver.name.split('/')), oPack.driver, sWork, fJobLog, { sDir: sPoscenterDir({ sPlatform }) });
+        } else if (sPlatform === 'win32') {
           if (oStep.id === 'lm' && oStep.startOnly) await pStartWindowsLm(fJobLog);
           else if (oStep.id === 'lm') await pRunWindowsLm(await pLmDownload(sWork, fJobLog, { sPlatform }), fJobLog);
           else await pRunWindowsStep(oStep, join(sWork, ...oPack[oStep.id].name.split('/')), fJobLog);
@@ -548,7 +617,9 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
       fSaveJob(oJob);
     }
     // Проверка: службы подняли свои порты.
-    const aChecks = [['grpc', 'служба atol-grpc-service'], ['esm', 'оркестратор ЕСМ'], ['controller', 'контроллер ЛМ ЧЗ'], ['lm', 'ЛМ ЧЗ']];
+    // Посцентр: :4042 поднимет сам агент, когда загрузит драйвер, — после перезапуска.
+    const aChecks = [['grpc', 'служба atol-grpc-service'], ['esm', 'оркестратор ЕСМ'], ['controller', 'контроллер ЛМ ЧЗ'], ['lm', 'ЛМ ЧЗ']]
+      .filter(([sKey]) => !(sKey === 'grpc' && oPack.vendor === 'poscenter'));
     for (const [sKey, sName] of aChecks) {
       const bOk = await pWaitPort(O_PORTS[sKey], sKey === 'lm' ? 90e3 : 60e3);
       fJobLog(`Проверка: ${sName} (порт ${O_PORTS[sKey]}) — ${bOk ? 'отвечает' : 'не отвечает'}`, bOk ? 'info' : 'warn');
@@ -591,7 +662,45 @@ export function oPendingJob() {
 /** Linux: строка команды для терминала (пути — в одинарных кавычках). */
 export function sLinuxCommand({ sNode, sMain, sData, sPack }) {
   const fQ = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
-  return `sudo ${fQ(sNode)} ${fQ(sMain)} piot-install --data ${fQ(sData)} ${fQ(sPack)}`;
+  // Команду страница показывает только после галки согласия — флаг и есть это согласие.
+  return `sudo ${fQ(sNode)} ${fQ(sMain)} piot-install --accept-license --data ${fQ(sData)} ${fQ(sPack)}`;
+}
+
+/** Ссылки на условия: оферта АО «ЕСП» (на неё ссылается соглашение ЕСМ, п. 5), страница ЛМ ЧЗ оператора. */
+export const S_ESP_OFFER = 'https://lk.ao-esp.ru/oferta';
+const S_ESM_LICENSE = 'opt/esp/esm/bin/Правила использования программных продуктов.txt';
+const oLicenseCache = new Map();
+
+/**
+ * Текст лицензионного соглашения ЕСМ из архива пользователя (на свой сайт его
+ * не копируем). Linux — из deb ЕСМ (dpkg-deb); Windows — установщик NSIS
+ * сжат, текста не достать: '' (страница даёт ссылку на оферту).
+ */
+export async function pPackLicense(sPack, { aPacks = aKnownPacks() } = {}) {
+  // Только архив из списка (не любой файл по пути из запроса).
+  if (!aPacks.some((o) => o.path === sPack)) return '';
+  const oPack = oReadPack(sPack);
+  if (oPack.error || oPack.os !== 'linux' || !oPack.esm) return '';
+  const sKey = `${sPack}|${oPack.mtime}`;
+  if (oLicenseCache.has(sKey)) return oLicenseCache.get(sKey);
+  const sWork = mkdtempSync(join(tmpdir(), 'kktsite-esm-lic-'));
+  let sText = '';
+  try {
+    await pExtractZip(sPack, sWork, (s) => s === oPack.esm.name);
+    const sDeb = join(sWork, ...oPack.esm.name.split('/'));
+    const sOut = join(sWork, 'x');
+    const { nCode } = await pRun('dpkg-deb', ['-x', sDeb, sOut], { nTimeoutMs: 120e3 });
+    if (nCode === 0) sText = readFileSync(join(sOut, ...S_ESM_LICENSE.split('/')), 'utf8').replace(/\r\n/g, '\n').trim();
+  } catch { /* нет dpkg-deb или файла — только оферта */ } finally {
+    rmSync(sWork, { recursive: true, force: true });
+  }
+  oLicenseCache.set(sKey, sText);
+  return sText;
+}
+
+/** Согласие с условиями — в журнал установки: кто, когда, из какого архива. */
+function fLogConsent(oJob, fJobLog) {
+  if (oJob.licenseAcceptedAt) fJobLog(`Условия лицензий устанавливаемых программ приняты ${oJob.licenseAcceptedBy || ''} ${oJob.licenseAcceptedAt} (архив ${basename(oJob.pack)}; оферта АО «ЕСП» ${S_ESP_OFFER})`.replace(/\s+/g, ' '));
 }
 
 /**
@@ -599,10 +708,12 @@ export function sLinuxCommand({ sNode, sMain, sData, sPack }) {
  * Linux: поставить ТС ПИоТ из архива ЕСП (без архива — новейший из «Загрузок»
  * пользователя, вызвавшего sudo) и перезапустить службу агента.
  */
-export async function pPiotInstallCommand(aArgs) {
+export async function pPiotInstallCommand(aArgs, { pAsk = pAskTty } = {}) {
   let sPack = '';
+  let bAccepted = false;
   for (let n = 0; n < aArgs.length; n += 1) {
-    if (aArgs[n] === '--data') process.env.KKT_AGENT_DATA = aArgs[++n] || '';
+    if (aArgs[n] === '--accept-license') bAccepted = true;
+    else if (aArgs[n] === '--data') process.env.KKT_AGENT_DATA = aArgs[++n] || '';
     else if (aArgs[n].startsWith('--data=')) process.env.KKT_AGENT_DATA = aArgs[n].slice(7);
     else if (!sPack) sPack = aArgs[n];
     else throw new Error(`Лишний параметр: ${aArgs[n]}`);
@@ -621,13 +732,18 @@ export async function pPiotInstallCommand(aArgs) {
   if (!existsSync(sPack) || !statSync(sPack).isFile()) throw new Error(`Нет файла ${sPack}`);
   const oPack = oReadPack(sPack);
   if (oPack.error) throw new Error(oPack.error);
+  if (!bAccepted) {
+    console.log(`Будут установлены программы АО «ЕСП» и производителя ККТ на их условиях: лицензионное соглашение ЕСМ (в пакете ЕСМ, ${S_ESM_LICENSE.split('/').pop()}), оферта ${S_ESP_OFFER}, условия драйвера ККТ и ЛМ ЧЗ.`);
+    if (!/^(y|yes|д|да)$/i.test((await pAsk('Принимаете условия? [y/N] ')).trim())) throw new Error('Условия не приняты — установка отменена (или запустите с --accept-license)');
+  }
   const fLog = (s) => console.log(s);
   const oHave = await pInstalled({ sPlatform: 'linux' });
   let sOsRelease = '';
   try { sOsRelease = readFileSync('/etc/os-release', 'utf8'); } catch { /* нет */ }
   const aPlan = aPiotPlan(oPack, oHave, { sLmFile: sPickLmFile('', sLmKind({ sOsRelease })) });
   fResetJobLog();
-  const oJob = { state: 'pending', pack: sPack, plan: aPlan, createdAt: new Date().toISOString(), by: 'command' };
+  const sNow = new Date().toISOString();
+  const oJob = { state: 'pending', pack: sPack, plan: aPlan, createdAt: sNow, by: 'command', licenseAcceptedAt: sNow, licenseAcceptedBy: `${process.env.SUDO_USER || 'root'} (команда)` };
   for (const oStep of aPlan) console.log(`${oStep.action === 'install' ? '+' : '='} ${oStep.title} ${oStep.version}${oStep.note ? ` (${oStep.note})` : ''}`);
   await pRunJob(oJob, { fLog, sPlatform: 'linux' });
   // Новый драйвер агент загрузит только после перезапуска.
@@ -643,6 +759,18 @@ export async function pPiotInstallCommand(aArgs) {
 
 export class PiotInstallError extends Error {}
 
+/** Вопрос в терминале; не терминал — пустой ответ (отказ). */
+async function pAskTty(sQuestion) {
+  if (!process.stdin.isTTY) return '';
+  const { createInterface } = await import('node:readline');
+  const oRl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await new Promise((fDone) => oRl.question(sQuestion, fDone));
+  } finally {
+    oRl.close();
+  }
+}
+
 const sUploadDir = () => join(sDataDir(), 'piot');
 const N_MAX_PACK = 2 * 1024 ** 3;
 
@@ -650,7 +778,7 @@ const N_MAX_PACK = 2 * 1024 ** 3;
 function aKnownPacks() {
   return aFindPacks({ sUploadDir: sUploadDir() }).map((o) => {
     const oInfo = oReadPack(o.path);
-    return { path: o.path, name: o.name, size: o.size, mtime: o.mtime, os: oInfo.os, vendorName: oInfo.vendorName, version: oInfo.version, error: oInfo.error };
+    return { path: o.path, name: o.name, size: o.size, mtime: o.mtime, os: oInfo.os, vendor: oInfo.vendor, vendorName: oInfo.vendorName, version: oInfo.version, error: oInfo.error };
   });
 }
 
@@ -670,7 +798,7 @@ function sCommandFor(sPack) {
  * sPack — выбранный на странице архив (из packs); не выбран — новейший
  * подходящий. sDriverVersion — загруженный агентом драйвер АТОЛ (Windows).
  */
-export async function pInstallState({ sPack = '', sDriverVersion = '', bInstalling = false } = {}) {
+export async function pInstallState({ sPack = '', sVendor = '', sDriverVersion = '', bInstalling = false } = {}) {
   const sPlatform = process.platform;
   const oResult = {
     platform: sPlatform === 'win32' ? 'windows' : sPlatform === 'darwin' ? 'macos' : sPlatform,
@@ -688,7 +816,10 @@ export async function pInstallState({ sPack = '', sDriverVersion = '', bInstalli
     return oResult;
   }
   oResult.packs = aKnownPacks();
-  oResult.pack = (sPack && oResult.packs.find((o) => o.path === sPack)) || oResult.packs.find((o) => !o.error) || oResult.packs[0] || null;
+  // Архив не выбран — подходящий для производителя ККТ из мастера (vendor — как в архиве: atol, poscenter).
+  oResult.pack = (sPack && oResult.packs.find((o) => o.path === sPack))
+    || (sVendor && oResult.packs.find((o) => !o.error && o.vendor === sVendor))
+    || oResult.packs.find((o) => !o.error) || oResult.packs[0] || null;
   if (bInstalling || !oResult.pack || oResult.pack.error) return oResult;
   try {
     const oPack = oReadPack(oResult.pack.path);
@@ -707,7 +838,8 @@ export async function pInstallState({ sPack = '', sDriverVersion = '', bInstalli
  * агентом — не произвольный путь). Дальше агент перезапускается и выполняет
  * его в режиме установки (main.js).
  */
-export async function pStartJob({ sPack, sDriverVersion = '' }) {
+export async function pStartJob({ sPack, sDriverVersion = '', bAccepted = false, sBy = '' }) {
+  if (!bAccepted) throw new PiotInstallError('Примите условия лицензий устанавливаемых программ — галка перед кнопкой «Установить»');
   if (process.platform !== 'win32') throw new PiotInstallError('На Linux установка — командой в терминале (она показана на странице)');
   const oKnown = aKnownPacks().find((o) => o.path === sPack);
   if (!oKnown) throw new PiotInstallError('Архив не найден — выберите его из списка или загрузите заново');
@@ -718,7 +850,8 @@ export async function pStartJob({ sPack, sDriverVersion = '' }) {
   const aPlan = aPiotPlan(oPack, await pInstalled({ sDriverVersion }), { sLmFile: sPickLmFile('', sLmKind()) });
   if (!aPlan.some((o) => o.action === 'install')) throw new PiotInstallError('Всё из этого архива уже установлено');
   fResetJobLog();
-  const oNew = { state: 'pending', pack: sPack, plan: aPlan, createdAt: new Date().toISOString(), by: 'page' };
+  const sNow = new Date().toISOString();
+  const oNew = { state: 'pending', pack: sPack, plan: aPlan, createdAt: sNow, by: 'page', licenseAcceptedAt: sNow, licenseAcceptedBy: sBy ? `${sBy} (страница)` : 'страница' };
   fSaveJob(oNew);
   return oNew;
 }

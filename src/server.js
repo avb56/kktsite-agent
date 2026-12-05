@@ -52,6 +52,7 @@ import { createServer } from 'node:http';
 import { AgentError, Device } from './device.js';
 import { oDriverInfo } from './driver.js';
 import { oShtrihDriverInfo } from './shtrih-drv.js';
+import { pPiotPortHolder } from './port-holder.js';
 import { oMapping } from './mapping.js';
 import { oPolicyAccess, oPutPolicyAccess, pPortList, pFindKkt, pShtrihSwitch, pShtrihSetSocks } from './core.js';
 import { bSamePort } from './serial-id.js';
@@ -59,7 +60,7 @@ import { oSocksStatus } from './socks.js';
 import { oGetSettings, oPutSettings } from './settings.js';
 import { oPiotStatus, oPutPiot, oTrustPiot, pPiotCheck, pPiotForward, PiotError, sPiotTarget } from './piot.js';
 import { EsmError, pEsmRegister, pEsmSetLm, pEsmState } from './esm.js';
-import { pInstallState, PiotInstallError, pSavePack, pStartJob } from './piot-install.js';
+import { pInstallState, pPackLicense, PiotInstallError, pSavePack, pStartJob, S_ESP_OFFER } from './piot-install.js';
 
 /** Адрес модуля ПИоТ для журнала: какой модуль ответил (тест 25.11.2026) — без логина и пароля. */
 function sPiotLogTarget() {
@@ -83,6 +84,7 @@ const O_UI = Object.fromEntries([
   ['/settings.js', 'settings.js', 'text/javascript'],
   ['/settings.css', 'settings.css', 'text/css'],
   ['/wizard.js', 'wizard.js', 'text/javascript'],
+  ['/vendors.js', 'vendors.js', 'text/javascript'],
 ].map(([sPath, sFile, sType]) => [sPath, {
   aBody: readFileSync(new URL(`./ui/${sFile}`, import.meta.url)),
   sType: `${sType}; charset=utf-8`,
@@ -384,8 +386,11 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
     if (sPath === '/api/v2/agentPiotInstall' || sPath === '/api/v2/agentPiotPack') {
       const sDriverVersion = oDriverInfo().loaded ? String(oDriverInfo().version || '') : '';
       try {
+        if (sPath === '/api/v2/agentPiotInstall' && sMethod === 'GET' && oUrl.searchParams.get('license')) {
+          return fSend(oRes, 200, { text: await pPackLicense(oUrl.searchParams.get('pack') || ''), offer: S_ESP_OFFER });
+        }
         if (sPath === '/api/v2/agentPiotInstall' && sMethod === 'GET') {
-          return fSend(oRes, 200, await pInstallState({ sPack: oUrl.searchParams.get('pack') || '', sDriverVersion, bInstalling: Boolean(oRestart?.bInstalling) }));
+          return fSend(oRes, 200, await pInstallState({ sPack: oUrl.searchParams.get('pack') || '', sVendor: oUrl.searchParams.get('vendor') || '', sDriverVersion, bInstalling: Boolean(oRestart?.bInstalling) }));
         }
         if (!bSameOrigin(oReq)) throw new AgentError(403, 'Установка ТС ПИоТ — только со страницы сервера кассы');
         if (sPath === '/api/v2/agentPiotPack' && sMethod === 'PUT') {
@@ -393,11 +398,11 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
           return fSend(oRes, 200, await pSavePack(oReq, oUrl.searchParams.get('name') || ''));
         }
         if (sPath === '/api/v2/agentPiotInstall' && sMethod === 'POST') {
-          const { action, pack } = await pReadJson(oReq);
+          const { action, pack, acceptLicense } = await pReadJson(oReq);
           if (action !== 'install') throw new AgentError(400, "action: 'install' (с pack — путь архива из списка)");
           if (oRestart?.bInstalling) throw new AgentError(409, 'Установка ТС ПИоТ уже идёт');
           if (!oRestart?.bCan) throw new AgentError(409, 'Сервер запущен не службой — установка ТС ПИоТ невозможна: после неё сервер должен перезапуститься');
-          const oJob = await pStartJob({ sPack: String(pack || ''), sDriverVersion });
+          const oJob = await pStartJob({ sPack: String(pack || ''), sDriverVersion, bAccepted: acceptLicense === true, sBy: oReq.socket.remoteAddress || '' });
           fLog(`ТС ПИоТ: установка из ${oJob.pack} — перезапуск в режим установки`);
           fSend(oRes, 200, { job: oJob });
           setImmediate(() => oRestart.pRestart().catch((oError) => fLog(`Перезапуск: ${oError.message}`, 'warn')));
@@ -476,7 +481,9 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
       // Без ККТ (мастер ТС ПИоТ до шага «ККТ АТОЛ») — состояние самого ЕСМ.
       const oDevice = sMethod === 'GET' && !sDeviceId && !oRegistry.aList().length ? null : oRegistry.oGet(sDeviceId);
       const sSerial = oDevice ? await pDeviceSerial(oDevice) : '';
-      const pState = async () => ({ ...await pEsmState(sSerial), deviceSerial: sSerial, piotTarget: sPiotTarget(), shift: oDevice ? await pDeviceShift(oDevice) : null });
+      // Драйвер Посцентра загружен — его модулю ТС ПИоТ нужен :4042: занят чужим (служба АТОЛ) — мастер предупредит.
+      const pPiotPort = async () => (oShtrihDriverInfo().loaded ? pPiotPortHolder() : null);
+      const pState = async () => ({ ...await pEsmState(sSerial), deviceSerial: sSerial, piotTarget: sPiotTarget(), shift: oDevice ? await pDeviceShift(oDevice) : null, piotPort: await pPiotPort() });
       if (sMethod === 'GET') return fSend(oRes, 200, await pState());
       if (sMethod === 'POST') {
         const oBody = await pReadJson(oReq);

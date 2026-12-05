@@ -13,13 +13,46 @@
 //   Windows, Вики   …, МВсККТ/esm-csi-dkkt-installer-<в>-signed.exe
 //   Linux,   АТОЛ   esm_<в>_<arch>.deb, esm-lm-controller_<в>_<arch>.deb,
 //                   МВсККТ/<в>-deb.zip (пакеты драйвера), *.rpm, *_atol_*.run
-//   Linux, POScenter  …, МВсККТ/fr_drv_ng_linux_<в>.zip, *_poscenter_*.run
-// Автоустановка — пока только АТОЛ (итерация 1).
+//   Linux,   POScenter  …, МВсККТ/fr_drv_ng_linux_<в>.zip, *_poscenter_*.run
+//   Windows, POScenter  …, МВсККТ/fr_drv_ng_windows_<в>.zip,
+//                   МВсККТ/Poscenter_DrvKKT_<в>_x{32,64}_piot-signed.exe
+// Драйвер Посцентра — кроссплатформенный fr_drv_ng: внутри архивы под
+// архитектуры (fr_drv_ng_<ос>_<арх>_<в>.zip → dist/<ос>_<в>/<арх>/…) —
+// библиотека и модуль ТС ПИоТ (libmp_ts_piot.so / mp_ts_piot.dll), который
+// работает в процессе, загрузившем драйвер, то есть в агенте. Классический
+// «Драйвер ККТ» (Poscenter_DrvKKT, COM — для 1С и т. п.) агенту не нужен.
+// Автоустановка — АТОЛ и Посцентр; Вики — позже.
 
-import { readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, posix, win32 } from 'node:path';
+import { oInstallLayout } from './layout.js';
+import { sDataDir } from './store.js';
 import { aZipEntries } from './unzip.js';
+
+/** Производители, для которых агент ставит ТС ПИоТ сам (piot-install.js). */
+const A_AUTO_VENDORS = ['atol', 'poscenter'];
+
+/** Архитектура во вложенных архивах fr_drv_ng Посцентра ('' — такой нет). */
+export const sFrDrvArch = (sOs, sArch = process.arch) => (sOs === 'windows'
+  ? { x64: 'x86_64', ia32: 'i386' }[sArch]
+  : { x64: 'x86_64', ia32: 'i486', arm64: 'aarch64_le' }[sArch]) || '';
+
+/**
+ * Куда агент ставит драйвер Посцентра: Linux — /opt/fr_drv_ng; Windows —
+ * рядом с агентом (Program Files, права как у агента), запуск из
+ * репозитория — каталог данных.
+ */
+export function sPoscenterDir({ sPlatform = process.platform } = {}) {
+  if (sPlatform !== 'win32') return '/opt/fr_drv_ng';
+  return join(oInstallLayout()?.sRoot ?? sDataDir(), 'fr_drv_ng');
+}
+
+/** Каталог драйвера Посцентра, если его поставил мастер ('' — нет): путь по умолчанию для агента. */
+export function sPoscenterInstalled({ sPlatform = process.platform, fExists = existsSync } = {}) {
+  const sDir = sPoscenterDir({ sPlatform });
+  return fExists(join(sDir, sPlatform === 'win32' ? 'classic_fr_drv_ng.dll' : 'libclassic_fr_drv_ng.so')) ? sDir : '';
+}
 
 export const S_PACK_RE = /^esmpack_.*\.zip$/i;
 
@@ -77,24 +110,35 @@ export function oDescribePack(aNames, sFileName = '', { sPlatform = process.plat
     // Драйвер — той же разрядности, что сервер кассы: 64-битный процесс не
     // загрузит 32-битную библиотеку драйвера, и наоборот.
     const sBits = sArch === 'ia32' ? '32' : '64';
-    oResult.driver = fFind(new RegExp(`(?:^|/)KKT10-([\\d.]+)-windows${sBits}-setup[^/]*\\.exe$`, 'i'));
-    if (oResult.driver) oResult.driver.bits = sBits;
+    if (oResult.vendor === 'atol') {
+      oResult.driver = fFind(new RegExp(`(?:^|/)KKT10-([\\d.]+)-windows${sBits}-setup[^/]*\\.exe$`, 'i'));
+      if (oResult.driver) oResult.driver.bits = sBits;
+    }
   } else if (sOs === 'linux') {
     const sDeb = sDebArch(sArch);
     oResult.esm = fFind(new RegExp(`^(?:.*/)?esm_([\\d.]+)_${sDeb}\\.deb$`, 'i'));
     oResult.controller = fFind(new RegExp(`^(?:.*/)?esm-lm-controller_([\\d.]+)_${sDeb}\\.deb$`, 'i'));
-    oResult.driver = fFind(/^(?:.*\/)?([\d.]+)-deb\.zip$/i);
-    if (oResult.driver) oResult.driver.arch = sDeb;
+    if (oResult.vendor === 'atol') {
+      oResult.driver = fFind(/^(?:.*\/)?([\d.]+)-deb\.zip$/i);
+      if (oResult.driver) oResult.driver.arch = sDeb;
+    }
+  }
+  // Посцентр: fr_drv_ng своей ОС; внутри — архив под архитектуру агента.
+  if (oResult.vendor === 'poscenter' && sOs) {
+    oResult.driver = fFind(new RegExp(`(?:^|/)fr_drv_ng_${sOs}_([\\d.]+-\\d+)\\.zip$`, 'i'));
+    const sInner = sFrDrvArch(sOs, sArch);
+    if (oResult.driver && sInner) oResult.driver.arch = sInner;
+    else oResult.driver = null;
   }
 
   const sHere = sPlatform === 'win32' ? 'windows' : sPlatform === 'linux' ? 'linux' : sPlatform;
   if (!sOs) oResult.error = 'Это не архив ЕСМ из кабинета ЕСП: в нём нет установщиков ЕСМ';
   else if (sHere === 'darwin') oResult.error = 'ТС ПИоТ ЕСМ для macOS нет — установите сервер кассы и ЕСМ на компьютер с Windows или Linux';
   else if (sOs !== sHere) oResult.error = `Архив для ${sOs === 'windows' ? 'Windows' : 'Linux'}, а сервер кассы работает на ${sHere === 'windows' ? 'Windows' : 'Linux'}: скачайте в кабинете ЕСП архив для своей системы`;
-  else if (oResult.vendor && oResult.vendor !== 'atol') oResult.error = `Архив для ККТ ${oResult.vendorName}: автоматическая установка пока только для АТОЛ — установите ЕСМ по инструкции АО «ЕСП»`;
-  else if (!oResult.vendor) oResult.error = 'В архиве нет драйвера ККТ АТОЛ: скачайте в кабинете ЕСП архив для производителя «АТОЛ»';
+  else if (oResult.vendor && !A_AUTO_VENDORS.includes(oResult.vendor)) oResult.error = `Архив для ККТ ${oResult.vendorName}: автоматическая установка пока только для АТОЛ и POScenter — установите ЕСМ по инструкции АО «ЕСП»`;
+  else if (!oResult.vendor) oResult.error = 'В архиве нет драйвера ККТ: скачайте в кабинете ЕСП архив для своего производителя ККТ';
   else if (!oResult.esm) oResult.error = `В архиве нет ЕСМ для этого компьютера (${sOs === 'linux' ? sDebArch(sArch) : `Windows, ${sArch}`})`;
-  else if (!oResult.driver) oResult.error = `В архиве нет драйвера АТОЛ для этого компьютера (${sOs === 'linux' ? sDebArch(sArch) : `${sArch === 'ia32' ? 32 : 64} бита`})`;
+  else if (!oResult.driver) oResult.error = `В архиве нет драйвера ${oResult.vendorName} для этого компьютера (${sOs === 'linux' ? sDebArch(sArch) : `${sArch === 'ia32' ? 32 : 64} бита`})`;
   if (!oResult.version && oResult.esm) oResult.version = oResult.esm.version;
   return oResult;
 }

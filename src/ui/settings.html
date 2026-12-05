@@ -138,15 +138,20 @@
 
     <section class="panel" data-pane="piot" role="tabpanel" aria-labelledby="tab-piot">
       <h2>ТС ПИоТ ЕСМ АО «ЕСП»</h2>
-      <p class="muted">Сервер кассы установит и настроит «Единый сервисный модуль» по шагам: драйвер ККТ АТОЛ, ЕСМ,
+      <p class="muted">Сервер кассы установит и настроит «Единый сервисный модуль» по шагам: драйвер ККТ, ЕСМ,
         локальный модуль «Честного знака», подключение ККТ, смена, регистрация. Пройденные шаги отмечены ✓ — их
-        можно раскрыть щелчком. Программы «Тест драйвера» и ЕСМ открывать не нужно. Пока — только для ККТ АТОЛ.</p>
+        можно раскрыть щелчком. Программы производителя ККТ и ЕСМ открывать не нужно.</p>
+      <div class="inline-form">
+        <label>Производитель ККТ
+          <select id="wiz-vendor"></select>
+        </label>
+      </div>
       <ol class="wizard" id="wiz">
         <li data-step="pack">
           <button type="button" class="wiz-head"><span class="wiz-mark"></span><span class="wiz-title"></span><span class="wiz-sum"></span></button>
           <div class="wiz-body">
             <p class="muted">Скачайте архив ЕСМ в <a href="https://lk.ao-esp.ru/" target="_blank" rel="noopener">личном
-              кабинете АО «ЕСП»</a>: «Скачать ПО» → «Фискальный регистратор» → «АТОЛ» → «Своё решение» → ваша система.
+              кабинете АО «ЕСП»</a>: «Скачать ПО» → «Фискальный регистратор» → «<span id="wiz-pack-vendor">АТОЛ</span>» → «Своё решение» → ваша система.
               Сервер кассы найдёт его в «Загрузках» — или загрузите его кнопкой.</p>
             <div class="inline-form">
               <label>Архив
@@ -163,6 +168,16 @@
           <div class="wiz-body">
             <p class="state" id="pinst-state"></p>
             <ul class="steps" id="pinst-plan"></ul>
+            <div id="pinst-consent-row" hidden>
+              <label class="check-label">
+                <input type="checkbox" id="pinst-consent"> Принимаю условия лицензий устанавливаемых программ
+              </label>
+              <p class="muted">Ставятся программы АО «ЕСП», производителя ККТ и оператора «Честного знака» на их условиях:
+                <a href="#" id="pinst-license-show">лицензионное соглашение ЕСМ</a>,
+                <a href="https://lk.ao-esp.ru/oferta" target="_blank" rel="noopener">оферта АО «ЕСП»</a>,
+                <span id="pinst-driver-terms"></span>
+                <a href="https://xn--80ajghhoc2aj1c8b.xn--p1ai/local-module/" target="_blank" rel="noopener">локальный модуль «Честного знака»</a>.</p>
+            </div>
             <div class="actions" id="pinst-run-row" hidden>
               <button type="button" class="primary" id="pinst-run">Установить</button>
             </div>
@@ -421,11 +436,7 @@
           <small class="muted">латиница, цифры, «_», «-»; потом не меняется</small>
         </label>
         <label>ККТ
-          <select name="vendor">
-            <option value="atol">Атол</option>
-            <option value="viki">Вики</option>
-            <option value="shtrih">Штрих-М (Посцентр)</option>
-          </select>
+          <select name="vendor"></select>
         </label>
         <label data-vendor="atol">Модель Атола
           <select name="model"></select>
@@ -492,6 +503,17 @@
       <div class="dialog-actions">
         <button type="button" value="cancel" id="device-cancel">Отмена</button>
         <button type="submit" class="primary" id="device-save">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="license-dialog" class="wide">
+    <form method="dialog">
+      <h3>Лицензионное соглашение ЕСМ</h3>
+      <p class="muted">Из архива <span id="license-pack"></span>.</p>
+      <pre class="log" id="license-text"></pre>
+      <div class="dialog-actions">
+        <button value="close">Закрыть</button>
       </div>
     </form>
   </dialog>

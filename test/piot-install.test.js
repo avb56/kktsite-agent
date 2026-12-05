@@ -144,8 +144,9 @@ test('архив ЕСП: не для этой системы, не АТОЛ, н�
   const fDescribe = (aNames, sName, sPlatform, sArch = 'x64') => pack.oDescribePack(aNames, sName, { sPlatform, sArch });
   assert.match(fDescribe(A_WIN_ATOL, 'esmpack_windows_1.zip', 'linux').error, /Архив для Windows, а сервер кассы работает на Linux/);
   assert.match(fDescribe(A_LIN_ATOL, 'esmpack_linux64_1.zip', 'win32').error, /Архив для Linux, а сервер кассы работает на Windows/);
-  assert.match(fDescribe(A_WIN_VIKI, 'esmpack_windows_1.zip', 'win32').error, /Вики \(КОМ-прокси\): автоматическая установка пока только для АТОЛ/);
-  assert.match(fDescribe(A_LIN_POSCENTER, 'esmpack_linux64_1.zip', 'linux').error, /POScenter/);
+  assert.match(fDescribe(A_WIN_VIKI, 'esmpack_windows_1.zip', 'win32').error, /Вики \(КОМ-прокси\): автоматическая установка пока только/);
+  assert.match(fDescribe(A_WIN_VIKI, 'esmpack_windows_1.zip', 'win32').error, /только для АТОЛ и POScenter/);
+  assert.match(fDescribe(A_LIN_POSCENTER, 'esmpack_linux64_1.zip', 'linux', 'arm').error, /нет ЕСМ для этого компьютера/);
   assert.match(fDescribe(['readme.txt'], 'esmpack_x.zip', 'linux').error, /не архив ЕСМ/);
   assert.match(fDescribe(A_WIN_ATOL, 'esmpack_windows_1.zip', 'darwin').error, /macOS нет/);
   assert.match(fDescribe(A_LIN_ATOL.filter((s) => !s.startsWith('esm_')), 'esmpack_linux64_1.zip', 'linux').error, /нет ЕСМ для этого компьютера \(amd64\)/);
@@ -242,7 +243,7 @@ test('подпись установщика: только действитель
 test('команда для Linux: пути в кавычках, апостроф не ломает команду', () => {
   assert.equal(inst.sLinuxCommand({ sNode: '/opt/kktsite-agent/current/node/node', sMain: '/opt/kktsite-agent/current/app/src/main.js',
     sData: "/home/o'neil/.config/kktsite-agent", sPack: '/home/kassa/Загрузки/esmpack_linux64_1.6.4.3.754.zip' }),
-  "sudo '/opt/kktsite-agent/current/node/node' '/opt/kktsite-agent/current/app/src/main.js' piot-install"
+  "sudo '/opt/kktsite-agent/current/node/node' '/opt/kktsite-agent/current/app/src/main.js' piot-install --accept-license"
     + " --data '/home/o'\\''neil/.config/kktsite-agent' '/home/kassa/Загрузки/esmpack_linux64_1.6.4.3.754.zip'");
 });
 
@@ -303,3 +304,51 @@ test('План: ЛМ ЧЗ стоит, но службы остановлены �
   assert.equal(oLm.startOnly, true);
   assert.match(oLm.note, /не запущен/);
 });
+
+// Посцентр: архивы esmpack_linux64_1.6.4.3.640 и esmpack_windows_1.6.4.3.754(2) (кабинет ЕСП, 01.12.2026).
+const A_WIN_POSCENTER = ['esm_1.6.4.3-windows-signed-setup.exe', 'esm-lm-controller_1.6.4.3-windows-setup.exe',
+  'МВсККТ/Poscenter_DrvKKT_5.21.1.1318_x32_piot-signed.exe', 'МВсККТ/fr_drv_ng_windows_1.9.1-134.zip',
+  'МВсККТ/Poscenter_DrvKKT_5.21.1.1318_x64_piot-signed.exe'];
+
+test('архив ЕСП: Посцентр — кроссплатформенный fr_drv_ng под архитектуру агента, не Poscenter_DrvKKT', () => {
+  const oLin = pack.oDescribePack(A_LIN_POSCENTER, 'esmpack_linux64_1.6.4.3.640.zip', { sPlatform: 'linux', sArch: 'x64' });
+  assert.equal(oLin.error, '');
+  assert.equal(oLin.vendor, 'poscenter');
+  assert.deepEqual(oLin.driver, { name: 'МВсККТ/fr_drv_ng_linux_1.9.1-111.zip', version: '1.9.1-111', arch: 'x86_64' });
+  assert.equal(pack.oDescribePack(A_LIN_POSCENTER, 'esmpack_linux64_1.6.4.3.640.zip', { sPlatform: 'linux', sArch: 'arm64' }).error,
+    'В архиве нет ЕСМ для этого компьютера (arm64)');
+  const oWin = pack.oDescribePack(A_WIN_POSCENTER, 'esmpack_windows_1.6.4.3.754(2).zip', { sPlatform: 'win32', sArch: 'ia32' });
+  assert.equal(oWin.error, '');
+  assert.deepEqual(oWin.driver, { name: 'МВсККТ/fr_drv_ng_windows_1.9.1-134.zip', version: '1.9.1-134', arch: 'i386' });
+  assert.equal(pack.sFrDrvArch('windows', 'arm64'), '');
+  assert.equal(pack.sPoscenterDir({ sPlatform: 'linux' }), '/opt/fr_drv_ng');
+});
+
+test('план Посцентра: драйвер по отметке версии; ставится только проверенный архив, файлы — в каталог драйвера', async () => {
+  const oPack = pack.oDescribePack(A_LIN_POSCENTER, 'esmpack_linux64_1.6.4.3.640.zip', { sPlatform: 'linux', sArch: 'x64' });
+  const fDriver = (vHave) => inst.aPiotPlan(oPack, { esm: '', controller: false, lm: false, poscenter: vHave }).find((o) => o.id === 'driver');
+  assert.equal(fDriver('').action, 'install');
+  assert.equal(fDriver('1.9.1-111').action, 'skip');
+  assert.match(fDriver('').title, /Посцентр/);
+
+  const oInner = oMakeZip([
+    { name: 'dist/linux_1.9.1.940/x86_64/libclassic_fr_drv_ng.so', data: 'so', utf8: true },
+    { name: 'dist/linux_1.9.1.940/x86_64/libs/libmp_ts_piot.so', data: 'piot' },
+    { name: 'dist/linux_1.9.1.940/i486/libclassic_fr_drv_ng.so', data: 'чужая' },
+  ]);
+  const sOuter = sWriteZip('fr_drv_ng_linux_1.9.1-111.zip', [{ name: 'fr_drv_ng_linux_x86_64_1.9.1-111-gabc.zip', data: oInner }]);
+  const sDir = join(sTmp, 'fr_drv_ng');
+  const oDriver = { version: '1.9.1-111', arch: 'x86_64' };
+  await assert.rejects(inst.pInstallPoscenter(sOuter, oDriver, mkdtempSync(join(sTmp, 'w-')), () => {}, { sDir }), /ещё не проверял/);
+  assert.equal(existsSync(sDir), false);
+  await inst.pInstallPoscenter(sOuter, oDriver, mkdtempSync(join(sTmp, 'w-')), () => {}, { sDir, fKnown: () => true });
+  assert.equal(readFileSync(join(sDir, 'libclassic_fr_drv_ng.so'), 'utf8'), 'so');
+  assert.equal(readFileSync(join(sDir, 'libs', 'libmp_ts_piot.so'), 'utf8'), 'piot');
+  assert.equal(inst.sPoscenterVersion({ sPlatform: 'linux', sDir }), '1.9.1-111');
+  assert.equal(inst.sPoscenterVersion({ sPlatform: 'linux', sDir: join(sTmp, 'нет') }), '');
+});
+
+test('установка со страницы — только с согласием с условиями лицензий', async () => {
+  await assert.rejects(inst.pStartJob({ sPack: '/x.zip' }), /Примите условия лицензий/);
+});
+

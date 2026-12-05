@@ -1,7 +1,9 @@
 // Мастер ТС ПИоТ ЕСМ на странице настроек (src/ui/wizard.js): шаги по делу.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aWizardSteps } from '../src/ui/wizard.js';
+import { aWizardSteps, sDefaultVendor, sPiotPortProblem } from '../src/ui/wizard.js';
+import { A_KKT_VENDORS, bPiotDevice, sDeviceVendor, sVendorOfEsmDriver } from '../src/ui/vendors.js';
+import { aListenInodes, nNetstatPid } from '../src/port-holder.js';
 
 const fStates = (o) => Object.fromEntries(aWizardSteps(o).map((oStep) => [oStep.id, oStep.state]));
 const oPack = { path: 'C:\\Users\\u\\Downloads\\esmpack_windows_1.6.3.0.123.zip', name: 'esmpack_windows_1.6.3.0.123.zip' };
@@ -76,4 +78,55 @@ test('мастер: ЛМ ЧЗ не настроен, а ЕСМ не регист
   const oLm = aWizardSteps({ aDevices: [oAtol], sDeviceId: '1', oEsm }).find((o) => o.id === 'lm');
   assert.equal(oLm.state, 'failed');
   assert.match(oLm.summary, /ГИС МТ: сервер «Честного знака».*-928/);
+});
+
+const oShtrihDrv = { id: '2', name: 'РИТЕЙЛ-01Ф', isActive: true, connectionSettings: { model: 'shtrih', port: 'driver' } };
+const oShtrihRndis = { id: '2', name: 'РИТЕЙЛ-01Ф', isActive: true, connectionSettings: { model: 'shtrih', port: 'rndis' } };
+
+test('производители: одна таблица — список ККТ и мастер; Штрих-М для ЕСМ — только через драйвер', () => {
+  assert.deepEqual(A_KKT_VENDORS.map((o) => o.id), ['atol', 'shtrih', 'viki']);
+  assert.equal(sDeviceVendor(oAtol), 'atol');
+  assert.equal(sDeviceVendor(oShtrihRndis), 'shtrih');
+  assert.equal(bPiotDevice('shtrih', oShtrihDrv), true);
+  assert.equal(bPiotDevice('shtrih', oShtrihRndis), false);
+  assert.equal(bPiotDevice('atol', oShtrihDrv), false);
+  assert.equal(sVendorOfEsmDriver('Посцентр 1.9.1-111'), 'shtrih');
+  assert.equal(sVendorOfEsmDriver('АТОЛ 10.10.9.20'), 'atol');
+  // По умолчанию: ККТ, которую видит ЕСМ; выбранная ККТ; архив; Атол. Вики мастер пока не умеет.
+  assert.equal(sDefaultVendor({ oEsm: { kkt: { driver: 'Посцентр 1.9.1' } }, oDevice: oAtol }), 'shtrih');
+  assert.equal(sDefaultVendor({ oDevice: oShtrihRndis }), 'shtrih');
+  assert.equal(sDefaultVendor({ oPack: { vendor: 'poscenter' } }), 'shtrih');
+  assert.equal(sDefaultVendor({ oDevice: { connectionSettings: { model: 'viki' } } }), 'atol');
+});
+
+test('мастер для Штрих-М: шаг «ККТ Штрих-М»; добавлен не через драйвер — не пройден; архив АТОЛ — ошибка', () => {
+  const oEsm = { ...oEsmBase, kkt: { ...oEsmBase.kkt, model: 'РИТЕЙЛ-01Ф' } };
+  const aDone = aWizardSteps({ oEsm, aDevices: [oShtrihDrv], sDeviceId: '2', sVendor: 'shtrih' });
+  assert.deepEqual(aDone.find((o) => o.id === 'kkt'), { id: 'kkt', title: 'ККТ Штрих-М', state: 'done', summary: 'РИТЕЙЛ-01Ф, ЗН 00106107' });
+  assert.equal(fStates({ oEsm: { available: true, kkt: null }, aDevices: [oShtrihRndis], sDeviceId: '2', sVendor: 'shtrih' }).kkt, 'current');
+  const oPinst = { pack: { ...oPack, vendor: 'atol', vendorName: 'АТОЛ' }, plan: [] };
+  const oStep = aWizardSteps({ oPinst, oEsm: { available: false }, sVendor: 'shtrih' }).find((o) => o.id === 'pack');
+  assert.equal(oStep.state, 'failed');
+  assert.match(oStep.summary, /архив для АТОЛ, а выбрана ККТ Штрих-М/);
+});
+
+test('мастер для Штрих-М: порт 4042 занят службой АТОЛ — ошибка на шаге «ККТ», сам ничего не выключает', () => {
+  const oEsm = { available: true, kkt: null, piotPort: { state: 'other', name: 'atol-grpc-service' } };
+  const oStep = aWizardSteps({ oEsm, aDevices: [oShtrihDrv], sDeviceId: '2', sVendor: 'shtrih' }).find((o) => o.id === 'kkt');
+  assert.equal(oStep.state, 'failed');
+  assert.match(oStep.summary, /порт 4042 занят службой АТОЛ для ЕСМ \(atol-grpc-service\)/);
+  assert.equal(sPiotPortProblem(oEsm, 'atol'), '', 'для АТОЛ служба на 4042 — своя');
+  assert.equal(sPiotPortProblem({ piotPort: { state: 'self' } }, 'shtrih'), '');
+});
+
+test('кто держит :4042 — разбор /proc/net/tcp и netstat -ano', () => {
+  const sTcp = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:0FCA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0
+   1: 0100007F:0FCA 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 4343 1 0`;
+  assert.deepEqual(aListenInodes([sTcp], 4042), ['4242']);
+  assert.deepEqual(aListenInodes([sTcp], 4041), []);
+  const sNetstat = '\r\nActive Connections\r\n\r\n  Proto  Local Address  Foreign Address  State  PID\r\n'
+    + '  TCP    0.0.0.0:14042  0.0.0.0:0  LISTENING  11\r\n  TCP    0.0.0.0:4042   0.0.0.0:0  LISTENING  2236\r\n';
+  assert.equal(nNetstatPid(sNetstat, 4042), 2236);
+  assert.equal(nNetstatPid(sNetstat, 4041), 0);
 });

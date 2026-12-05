@@ -2,15 +2,17 @@
 // какой текущий. Только расчёт — без DOM, чтобы проверять тестами
 // (test/wizard.test.js); рисует settings.js.
 //
-// Шаги: архив → установка → ККТ АТОЛ → смена → регистрация ТС ПИоТ → ЛМ ЧЗ →
+// Шаги: архив → установка → ККТ (выбранного производителя, vendors.js) → смена → регистрация ТС ПИоТ → ЛМ ЧЗ →
 // проверка кодов через ЕСМ. Состояние каждого — по тому, что есть на деле
 // (ЕСМ отвечает, ККТ добавлена, смена открыта…), а не по нажатым кнопкам:
 // после перезапуска сервера кассы мастер продолжает с нужного шага сам.
 
+import { bPiotDevice, oKktVendor, sDeviceVendor, sVendorOfEsmDriver, sVendorOfPack } from './vendors.js';
+
 export const A_WIZARD_STEPS = [
   ['pack', 'Архив ЕСМ'],
   ['install', 'Установка'],
-  ['kkt', 'ККТ АТОЛ'],
+  ['kkt', 'ККТ'],
   ['shift', 'Смена'],
   ['register', 'Регистрация ТС ПИоТ'],
   ['lm', 'Локальный модуль «Честного знака»'],
@@ -21,6 +23,23 @@ export const bPinstBusy = (o) => Boolean(o?.installing || ['pending', 'running']
 
 /** ККТ АТОЛ: модель — число (как у Web Requests); Штрих и Вики — строкой. */
 export const bAtolDevice = (oDevice) => typeof oDevice?.connectionSettings?.model === 'number';
+
+/**
+ * Производитель для мастера, пока его не выбрали руками: ККТ, которую видит
+ * ЕСМ (по её драйверу); выбранная ККТ; архив; Атол. Потом — пункт «Авто».
+ */
+export function sDefaultVendor({ oEsm = null, oDevice = null, oPack = null } = {}) {
+  const aTry = [sVendorOfEsmDriver(oEsm?.kkt?.driver), sDeviceVendor(oDevice), sVendorOfPack(oPack?.vendor)];
+  return aTry.find((s) => oKktVendor(s)?.piot) || 'atol';
+}
+
+/** Чужая программа держит порт ТС ПИоТ драйвера (:4042) — текст для шага «ККТ», иначе ''. */
+export function sPiotPortProblem(oEsm, sVendor) {
+  if (sVendor !== 'shtrih' || oEsm?.piotPort?.state !== 'other') return '';
+  const sWho = /atol/i.test(oEsm.piotPort.name || '') ? 'службой АТОЛ для ЕСМ (atol-grpc-service)'
+    : oEsm.piotPort.name ? `программой ${oEsm.piotPort.name}` : 'другой программой';
+  return `порт 4042 занят ${sWho} — ЕСМ не увидит ККТ через драйвер Посцентра. Остановите её и отключите автозапуск, затем перезапустите сервер кассы`;
+}
 
 /** Смена: у самой ККТ (shift), иначе — по тексту ЕСМ. */
 export function sEsmShiftState(oEsm) {
@@ -51,9 +70,13 @@ export function sLmStatusText(oLmState) {
  *
  * oPinst — agentPiotInstall; oEsm — agentEsm (null — ещё не загружен);
  * aDevices — список ККТ; sDeviceId — ККТ, выбранная для ЕСМ; oFind — поиск
- * ККТ АТОЛ { busy, done, found: [] }.
+ * ККТ { busy, done, found: [] }; sVendor — производитель ККТ (vendors.js);
+ * bDriver — драйвер этой ККТ загружен в сервер кассы (Посцентр: его ставит
+ * тот же шаг «Установка» — без него ЕСМ не увидит Штрих-М).
  */
-export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDeviceId = '', oFind = {} } = {}) {
+export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDeviceId = '', oFind = {}, sVendor = 'atol', bDriver = true } = {}) {
+  const oVendor = oKktVendor(sVendor) || oKktVendor('atol');
+  const bMine = (oD) => bPiotDevice(oVendor.id, oD);
   const bBusy = bPinstBusy(oPinst);
   const bEsmUp = Boolean(oEsm?.available);
   const oPack = oPinst?.pack && !oPinst.pack.error ? oPinst.pack : null;
@@ -62,23 +85,31 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
   const oInst = oEsm?.instance || null;
   const o = {};
 
-  // 1. Архив: нужен, только пока ЕСМ не стоит.
-  if (bEsmUp) o.pack = ['done', oPack ? oPack.name : 'не нужен — ЕСМ уже установлен'];
-  else if (oPack) o.pack = ['done', oPack.name];
+  // 1. Архив: нужен, только пока ЕСМ (или драйвер ККТ) не стоит.
+  const bReady = bEsmUp && bDriver;
+  if (bReady) o.pack = ['done', oPack ? oPack.name : 'не нужен — ЕСМ уже установлен'];
+  else if (oPack?.vendor && sVendorOfPack(oPack.vendor) !== oVendor.id) {
+    o.pack = ['failed', `архив для ${oPack.vendorName}, а выбрана ${oVendor.kkt} — скачайте в кабинете ЕСП архив для своего производителя`];
+  } else if (oPack) o.pack = ['done', oPack.name];
   else o.pack = [oPinst?.pack?.error || oPinst?.error ? 'failed' : 'todo', ''];
 
   // 2. Установка: пройдена, когда ЕСМ отвечает. Обновление из архива
   // поновее — по желанию, шаг его не требует.
   const bLeft = Boolean(oPack) && (oPinst.plan || []).some((oStep) => oStep.action === 'install');
   if (bBusy) o.install = ['busy', 'идёт установка'];
+  else if (bEsmUp && !bDriver && oJob?.state === 'failed') o.install = ['failed', oJob.error || 'установка не завершена'];
+  else if (bEsmUp && !bDriver) o.install = ['todo', `ЕСМ ${oEsm.version || ''} стоит, нет драйвера ${oVendor.driverTitle.replace(/^Драйвер ККТ /, '')}`];
   else if (bEsmUp) o.install = ['done', `ЕСМ ${oEsm.version || ''}`.trim() + (bLeft ? ' — в архиве есть что доустановить' : '')];
   else if (oJob?.state === 'failed') o.install = ['failed', oJob.error || 'установка не завершена'];
   else o.install = ['todo', ''];
 
-  // 3. ККТ АТОЛ: добавлена на сервер кассы, и ЕСМ её видит.
-  if (oDevice && bAtolDevice(oDevice) && oEsm?.kkt) o.kkt = ['done', `${oDevice.name}, ЗН ${oEsm.kkt.serial}`];
-  else if (oFind.busy) o.kkt = ['busy', 'ищу ККТ АТОЛ'];
-  else if (oDevice && bAtolDevice(oDevice) && bEsmUp) {
+  // 3. ККТ производителя: добавлена на сервер кассы (Штрих-М — через
+  // драйвер Посцентра), и ЕСМ её видит.
+  const sPort = sPiotPortProblem(oEsm, oVendor.id);
+  if (oDevice && bMine(oDevice) && oEsm?.kkt) o.kkt = ['done', `${oDevice.name}, ЗН ${oEsm.kkt.serial}`];
+  else if (oFind.busy) o.kkt = ['busy', `ищу ${oVendor.kkt}`];
+  else if (sPort && bEsmUp) o.kkt = ['failed', sPort];
+  else if (oDevice && bMine(oDevice) && bEsmUp) {
     o.kkt = ['failed', oDevice.isActive ? 'ЕСМ не видит эту ККТ' : 'ККТ не подключена к серверу кассы'];
   } else o.kkt = ['todo', ''];
 
@@ -110,7 +141,9 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
   o.piot = oInst && oEsm.piotUrl && oEsm.piotUrl === oEsm.piotTarget ? ['done', oEsm.piotUrl] : ['todo', ''];
 
   let bCurrent = false;
-  return A_WIZARD_STEPS.map(([sId, sTitle]) => {
+  const O_TITLE = { kkt: oVendor.kkt };
+  return A_WIZARD_STEPS.map(([sId, sTitle0]) => {
+    const sTitle = O_TITLE[sId] || sTitle0;
     let [sState, sSummary] = o[sId];
     if (sState !== 'done' && !bCurrent) {
       bCurrent = true;
