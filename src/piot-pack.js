@@ -11,6 +11,10 @@
 //                   МВсККТ/KKT10-<в>-windows{64,32}-setup-signed.exe
 //                   (в 1.6.3 — каталог DKKT/)
 //   Windows, Вики   …, МВсККТ/esm-csi-dkkt-installer-<в>-signed.exe
+//                   (NSIS: DkktAgent.jar → Program Files\ESP\dkkt\pirit)
+//   Ubuntu,  Вики   esm_<в>_ubuntu22.run (внутри tar.gz: esm, esm-csi-dkkt,
+//                   Qt5 — amd64), esm-lm-controller_<в>_<arch>.deb
+//                   (esmpack_ubuntu_<в>.zip)
 //   Linux,   АТОЛ   esm_<в>_<arch>.deb, esm-lm-controller_<в>_<arch>.deb,
 //                   МВсККТ/<в>-deb.zip (пакеты драйвера), *.rpm, *_atol_*.run
 //   Linux,   POScenter  …, МВсККТ/fr_drv_ng_linux_<в>.zip, *_poscenter_*.run
@@ -21,7 +25,8 @@
 // библиотека и модуль ТС ПИоТ (libmp_ts_piot.so / mp_ts_piot.dll), который
 // работает в процессе, загрузившем драйвер, то есть в агенте. Классический
 // «Драйвер ККТ» (Poscenter_DrvKKT, COM — для 1С и т. п.) агенту не нужен.
-// Автоустановка — АТОЛ и Посцентр; Вики — позже.
+// Вики — через КОМ-прокси Кристалла (comproxy.js): DkktAgent.jar из архива
+// ЕСП — его модуль ТС ПИоТ, сам КОМ-прокси агент скачивает у Кристалла.
 
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -31,7 +36,7 @@ import { sDataDir } from './store.js';
 import { aZipEntries } from './unzip.js';
 
 /** Производители, для которых агент ставит ТС ПИоТ сам (piot-install.js). */
-const A_AUTO_VENDORS = ['atol', 'poscenter'];
+const A_AUTO_VENDORS = ['atol', 'poscenter', 'viki'];
 
 /** Архитектура во вложенных архивах fr_drv_ng Посцентра ('' — такой нет). */
 export const sFrDrvArch = (sOs, sArch = process.arch) => (sOs === 'windows'
@@ -72,6 +77,9 @@ export const sDebArch = (sArch = process.arch) => ({ x64: 'amd64', ia32: 'i386',
 
 const S_VENDOR_NAME = { atol: 'АТОЛ', viki: 'Вики (КОМ-прокси)', poscenter: 'POScenter' };
 
+/** .run ЕСМ для Вики (без производителя в имени — у АТОЛ и Посцентра _atol_/_poscenter_). */
+const R_VIKI_RUN = /(?:^|\/)esm_([\d.]+)_ubuntu\d+\.run$/i;
+
 /**
  * Что в архиве и годится ли он для этого компьютера. aNames — имена записей
  * архива, sFileName — имя файла архива. Возвращает
@@ -84,7 +92,7 @@ export function oDescribePack(aNames, sFileName = '', { sPlatform = process.plat
   const sBase = (s) => s.split('/').pop();
   const bWinFiles = aFiles.some((s) => /-windows.*\.exe$/i.test(s));
   const bLinFiles = aFiles.some((s) => /\.deb$/i.test(s));
-  const sOs = bWinFiles ? 'windows' : bLinFiles ? 'linux' : (/esmpack_windows/i.test(sFileName) ? 'windows' : /esmpack_linux/i.test(sFileName) ? 'linux' : '');
+  const sOs = bWinFiles ? 'windows' : bLinFiles ? 'linux' : (/esmpack_windows/i.test(sFileName) ? 'windows' : /esmpack_(linux|ubuntu)/i.test(sFileName) ? 'linux' : '');
   const oResult = {
     os: sOs,
     vendor: '',
@@ -96,7 +104,7 @@ export function oDescribePack(aNames, sFileName = '', { sPlatform = process.plat
     error: '',
   };
   if (aFiles.some((s) => /(^|\/)KKT10-[\d.]+-windows(32|64)-setup.*\.exe$/i.test(s) || /(^|\/)[\d.]+-deb\.zip$/i.test(s))) oResult.vendor = 'atol';
-  else if (aFiles.some((s) => /esm-csi-dkkt-installer/i.test(s))) oResult.vendor = 'viki';
+  else if (aFiles.some((s) => /esm-csi-dkkt-installer/i.test(s) || R_VIKI_RUN.test(s))) oResult.vendor = 'viki';
   else if (aFiles.some((s) => /fr_drv_ng|poscenter/i.test(s))) oResult.vendor = 'poscenter';
   oResult.vendorName = S_VENDOR_NAME[oResult.vendor] || '';
 
@@ -114,6 +122,8 @@ export function oDescribePack(aNames, sFileName = '', { sPlatform = process.plat
       oResult.driver = fFind(new RegExp(`(?:^|/)KKT10-([\\d.]+)-windows${sBits}-setup[^/]*\\.exe$`, 'i'));
       if (oResult.driver) oResult.driver.bits = sBits;
     }
+    // Вики: модуль ЕСМ для КОМ-прокси — DkktAgent.jar (Java, разрядность не важна).
+    if (oResult.vendor === 'viki') oResult.driver = fFind(/(?:^|\/)esm-csi-dkkt-installer-([\d.]+)[^/]*\.exe$/i);
   } else if (sOs === 'linux') {
     const sDeb = sDebArch(sArch);
     oResult.esm = fFind(new RegExp(`^(?:.*/)?esm_([\\d.]+)_${sDeb}\\.deb$`, 'i'));
@@ -121,6 +131,12 @@ export function oDescribePack(aNames, sFileName = '', { sPlatform = process.plat
     if (oResult.vendor === 'atol') {
       oResult.driver = fFind(/^(?:.*\/)?([\d.]+)-deb\.zip$/i);
       if (oResult.driver) oResult.driver.arch = sDeb;
+    }
+    // Вики: ЕСМ и модуль esm-csi-dkkt — пакеты внутри .run, только amd64.
+    if (oResult.vendor === 'viki') {
+      const oRun = sDeb === 'amd64' ? fFind(R_VIKI_RUN) : null;
+      oResult.esm = oRun && { ...oRun, fromRun: true };
+      oResult.driver = oRun && { name: oRun.name, version: '', fromRun: true };
     }
   }
   // Посцентр: fr_drv_ng своей ОС; внутри — архив под архитектуру агента.
@@ -135,7 +151,7 @@ export function oDescribePack(aNames, sFileName = '', { sPlatform = process.plat
   if (!sOs) oResult.error = 'Это не архив ЕСМ из кабинета ЕСП: в нём нет установщиков ЕСМ';
   else if (sHere === 'darwin') oResult.error = 'ТС ПИоТ ЕСМ для macOS нет — установите сервер кассы и ЕСМ на компьютер с Windows или Linux';
   else if (sOs !== sHere) oResult.error = `Архив для ${sOs === 'windows' ? 'Windows' : 'Linux'}, а сервер кассы работает на ${sHere === 'windows' ? 'Windows' : 'Linux'}: скачайте в кабинете ЕСП архив для своей системы`;
-  else if (oResult.vendor && !A_AUTO_VENDORS.includes(oResult.vendor)) oResult.error = `Архив для ККТ ${oResult.vendorName}: автоматическая установка пока только для АТОЛ и POScenter — установите ЕСМ по инструкции АО «ЕСП»`;
+  else if (oResult.vendor && !A_AUTO_VENDORS.includes(oResult.vendor)) oResult.error = `Архив для ККТ ${oResult.vendorName}: автоматическая установка пока только для АТОЛ, POScenter и Вики — установите ЕСМ по инструкции АО «ЕСП»`;
   else if (!oResult.vendor) oResult.error = 'В архиве нет драйвера ККТ: скачайте в кабинете ЕСП архив для своего производителя ККТ';
   else if (!oResult.esm) oResult.error = `В архиве нет ЕСМ для этого компьютера (${sOs === 'linux' ? sDebArch(sArch) : `Windows, ${sArch}`})`;
   else if (!oResult.driver) oResult.error = `В архиве нет драйвера ${oResult.vendorName} для этого компьютера (${sOs === 'linux' ? sDebArch(sArch) : `${sArch === 'ia32' ? 32 : 64} бита`})`;

@@ -40,6 +40,11 @@ import { pHttpFetch } from './http-fetch.js';
 import { aFindPacks, nCompareDotted, oReadPack, S_PACK_RE, sDebArch, sPoscenterDir } from './piot-pack.js';
 import { fWriteJson, sDataDir, vReadJson } from './store.js';
 import { aZipEntries, pExtractZip } from './unzip.js';
+import { aScriptPayload, aWriteEntries } from './untar.js';
+import {
+  S_LINUX_DKKT, S_LINUX_KKT_END, S_LINUX_PROXY_END, S_PAGE as S_COMPROXY_PAGE, S_UNIT, S_UNIT_PORTS, S_VERSION_FILE as S_COMPROXY_VERSION,
+  aVikiSerialById, oLinuxUnits, oPickComproxy, sComproxyDir, sComproxyIni, sKnownVersion, sLinuxInstaller, vComproxyVersion,
+} from './comproxy.js';
 import { pDownload, pFetchText } from './update.js';
 import { oInstallLayout } from './layout.js';
 import { bWindows64 } from './winreg.js';
@@ -156,6 +161,8 @@ async function pEsmVersion() {
 export async function pInstalled({ sPlatform = process.platform, sDriverVersion = '' } = {}) {
   const oHave = await pInstalledCore({ sPlatform, sDriverVersion });
   oHave.poscenter = sPoscenterVersion({ sPlatform });
+  oHave.comproxy = vComproxyVersion({ sPlatform });
+  if (sPlatform === 'win32') oHave.dkkt = existsSync(join(sComproxyDir('win32'), 'DkktAgent.jar'));
   return oHave;
 }
 
@@ -172,7 +179,7 @@ const S_POSCENTER_VERSION = '.kktsite-version';
 
 async function pInstalledCore({ sPlatform, sDriverVersion }) {
   if (sPlatform === 'linux') {
-    const o = await pDebVersions(['libfptr10', 'atol-grpc-service', 'esm', 'esm-lm-controller', 'regime']);
+    const o = await pDebVersions(['libfptr10', 'atol-grpc-service', 'esm', 'esm-lm-controller', 'regime', 'esm-csi-dkkt']);
     // ЛМ ЧЗ не пакетом этой системы (в контейнере, на другой ОС — оператор
     // выпускает его только для Ubuntu 22.04 и Debian 11), но отвечает — стоит.
     const bLmUp = !o.regime && await pPortOpen(O_PORTS.lm);
@@ -181,6 +188,7 @@ async function pInstalledCore({ sPlatform, sDriverVersion }) {
       esm: o.esm || '',
       controller: o['esm-lm-controller'] || '',
       lm: o.regime || (bLmUp ? 'port' : ''),
+      dkkt: o['esm-csi-dkkt'] || '',
     };
   }
   const [bGrpc, sEsm, bController, bLm] = await Promise.all([
@@ -221,14 +229,23 @@ export function aPiotPlan(oPack, oHave, { sLmFile = '' } = {}) {
   // Драйвер: та же версия, но без службы для ЕСМ (обычный драйвер АТОЛ) —
   // переставить: компонент «Интеграционные компоненты для ЕСМ» нужен ЕСМ.
   const oDriver = oHave.driver || {};
-  if (oPack.vendor === 'poscenter') {
+  if (oPack.vendor === 'viki') {
+    // ЕСМ — раньше модуля: пакет esm-csi-dkkt зависит от esm. КОМ-прокси — после
+    // модуля: DkktAgent он загружает при запуске.
+    const sOs = oPack.os === 'windows' ? 'windows' : 'linux';
+    fVersioned('esm', 'ЕСМ', oPack.esm, oHave.esm);
+    fVersioned('driver', 'Модуль ЕСМ для КОМ-прокси (DkktAgent)', oPack.driver, oHave.dkkt || '');
+    fVersioned('comproxy', 'КОМ-прокси Кристалла', { version: sKnownVersion(sOs) }, oHave.comproxy || '');
+    const oProxy = aSteps[aSteps.length - 1];
+    if (!oProxy.note) oProxy.note = 'с сайта Кристалла (crystals.ru)';
+  } else if (oPack.vendor === 'poscenter') {
     fVersioned('driver', 'Драйвер ККТ Посцентр', oPack.driver, oHave.poscenter || '', oPack.driver?.arch ? `, ${oPack.driver.arch}` : '');
   } else {
     const sBits = oPack.driver?.bits ? `, ${oPack.driver.bits} бита` : '';
     fVersioned('driver', 'Драйвер ККТ АТОЛ', oPack.driver, oDriver.version && oDriver.grpc ? oDriver.version : '', sBits);
     if (oDriver.version && !oDriver.grpc) aSteps[0].note = `установлен ${oDriver.version} без компонентов для ЕСМ — переустановка`;
   }
-  fVersioned('esm', 'ЕСМ', oPack.esm, oHave.esm);
+  if (oPack.vendor !== 'viki') fVersioned('esm', 'ЕСМ', oPack.esm, oHave.esm);
   fVersioned('controller', 'Контроллер ЛМ ЧЗ', oPack.controller, oHave.controller);
   const oLm = {
     id: 'lm',
@@ -531,6 +548,79 @@ export async function pInstallPoscenter(sOuter, oDriver, sWork, fJobLog, { sDir 
   fJobLog(`Драйвер Посцентра ${oDriver.version}: ${aFiles.length} файлов в ${sDir}`);
 }
 
+/** Пакеты deb из .run ЕСМ для Вики (tar.gz после __ARCHIVE_BELOW__) — в sWork/run. */
+export function aVikiRunDebs(sRun, sWork) {
+  const sOut = join(sWork, 'run');
+  return aWriteEntries(aScriptPayload(sRun, '__ARCHIVE_BELOW__'), sOut, (s) => /\.deb$/i.test(s)).map((s) => join(sOut, ...s.split('/')));
+}
+
+/** Все файлы каталога (рекурсивно), пути через /. */
+function aListTree(sDir, sRel = '') {
+  const aOut = [];
+  for (const o of readdirSync(join(sDir, sRel), { withFileTypes: true })) {
+    const sName = sRel ? `${sRel}/${o.name}` : o.name;
+    if (o.isDirectory()) aOut.push(...aListTree(sDir, sName));
+    else aOut.push(sName);
+  }
+  return aOut;
+}
+
+/**
+ * Порт Вики для КОМ-прокси: из задания (--viki-port) или единственная Вики
+ * по USB в /dev/serial/by-id.
+ */
+export function sVikiPhysicalPort(sGiven, aFound = aVikiSerialById()) {
+  if (sGiven) return sGiven;
+  if (aFound.length === 1) return aFound[0];
+  if (!aFound.length) throw new Error('Вики не видна по USB (/dev/serial/by-id) — подключите ККТ и запустите установку снова');
+  throw new Error(`подключено несколько Вики — укажите порт нужной: --viki-port ${aFound[0]}`);
+}
+
+/**
+ * КОМ-прокси на Linux (comproxy.js): unar и socat — из репозиториев; архив —
+ * со страницы Кристалла; из установщика — каталог /opt/comproxy без его
+ * deb (старые socat и readline) и init.d; ComProxy.ini и службы — свои.
+ */
+async function pInstallComproxyLinux(oJob, oStep, sWork, fJobLog) {
+  const sPhysical = sVikiPhysicalPort(oJob.vikiPort);
+  const aNeed = [['unar', '/usr/bin/unar'], ['socat', '/usr/bin/socat']].filter(([, sBin]) => !existsSync(sBin)).map(([sPkg]) => sPkg);
+  if (aNeed.length) {
+    fJobLog(`${oStep.title}: из репозиториев системы — ${aNeed.join(', ')}`);
+    await pAptInstall(aNeed, fJobLog);
+  }
+  let sHtml = '';
+  try {
+    sHtml = await pFetchText(S_COMPROXY_PAGE);
+  } catch (oError) {
+    fJobLog(`Страница Кристалла не открылась (${oError.message}) — беру известную ссылку`, 'warn');
+  }
+  const oSrc = oPickComproxy(sHtml, 'linux');
+  const sRar = join(sWork, oSrc.name);
+  fJobLog(`${oStep.title}: загрузка ${oSrc.url}`);
+  const { nSize } = await pDownload(new URL(oSrc.url), sRar);
+  fJobLog(`${oSrc.name}: ${(nSize / 1048576).toFixed(1)} МБ, SHA-256 ${await pSha256(sRar)}`);
+  const sUnpack = join(sWork, 'comproxy');
+  mkdirSync(sUnpack, { recursive: true });
+  const { nCode, sOut } = await pRun('unar', ['-q', '-f', '-o', sUnpack, sRar]);
+  if (nCode !== 0) throw new Error(`архив не распаковался (unar: код ${nCode}) ${aLogLines(sOut, 2).join(' ')}`.trim());
+  const sScript = sLinuxInstaller(aListTree(sUnpack));
+  if (!sScript) throw new Error(`в ${oSrc.name} нет установщика для ${process.arch}`);
+  const aEntries = aScriptPayload(join(sUnpack, ...sScript.split('/')), '__TARFILE_FOLLOWS__');
+  const sDir = sComproxyDir('linux');
+  await pRun('systemctl', ['stop', S_UNIT]);
+  const aFiles = aWriteEntries(aEntries, sDir, (s) => !/^(distr|logs)(\/|$)/.test(s) && !/^(ComProxy|socat)\.ini$/.test(s));
+  mkdirSync(join(sDir, 'logs'), { recursive: true });
+  writeFileSync(join(sDir, 'ComProxy.ini'), sComproxyIni({ sPhysical, sVirtual: S_LINUX_PROXY_END, sVirtualOut: S_LINUX_KKT_END, sDkktDir: S_LINUX_DKKT }));
+  fJobLog(`${oStep.title} ${oSrc.version}: ${aFiles.length} файлов в ${sDir}; ККТ — ${sPhysical}`);
+  for (const [sName, sText] of Object.entries(oLinuxUnits({ sDir }))) writeFileSync(`/etc/systemd/system/${sName}`, sText);
+  await pRun('systemctl', ['daemon-reload']);
+  const oEnable = await pRun('systemctl', ['enable', '--now', `${S_UNIT_PORTS}.service`, `${S_UNIT}.service`]);
+  if (oEnable.nCode !== 0) throw new Error(`службы не запустились (systemctl: код ${oEnable.nCode}) ${aLogLines(oEnable.sOut, 3).join(' ')}`.trim());
+  await pRun('systemctl', ['restart', `${S_UNIT}.service`]);
+  writeFileSync(join(sDir, S_COMPROXY_VERSION), `${oSrc.version}\n`);
+  fJobLog(`${oStep.title}: службы ${S_UNIT_PORTS} и ${S_UNIT} запущены; агенту — порт ${S_LINUX_KKT_END}`);
+}
+
 /** Подождать, пока порт начнёт отвечать (до nWaitMs). */
 async function pWaitPort(nPort, nWaitMs) {
   const nUntil = Date.now() + nWaitMs;
@@ -565,11 +655,23 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
       fJobLog(`Распаковка: ${aWant.map((s) => s.split('/').pop()).join(', ')}`);
       await pExtractZip(oJob.pack, sWork, (s) => aWant.includes(s));
     }
+    let aRunDebs = null;
     for (const oStep of aTodo) {
       oStep.status = 'running';
       fSaveJob(oJob);
       try {
-        if (oStep.id === 'driver' && oPack.vendor === 'poscenter') {
+        if (oStep.id === 'comproxy') {
+          if (sPlatform === 'win32') throw new Error('на Windows — следующим выпуском');
+          await pInstallComproxyLinux(oJob, oStep, sWork, fJobLog);
+        } else if (oPack.vendor === 'viki' && sPlatform !== 'win32' && (oStep.id === 'esm' || oStep.id === 'driver')) {
+          // ЕСМ и модуль — пакеты из .run (сам .run не запускаем: см. untar.js).
+          if (!aRunDebs) aRunDebs = aVikiRunDebs(join(sWork, ...oPack.esm.name.split('/')), sWork);
+          const rDeb = oStep.id === 'esm' ? /\/esm_[\d.]+_amd64\.deb$/ : /\/esm-csi-dkkt_[^/]*\.deb$/;
+          const sDeb = aRunDebs.find((s) => rDeb.test(s));
+          if (!sDeb) throw new Error(`в ${basename(oPack.esm.name)} нет пакета`);
+          fJobLog(`${oStep.title}: ${basename(sDeb)} (из ${basename(oPack.esm.name)})`);
+          await pAptInstall([sDeb], fJobLog);
+        } else if (oStep.id === 'driver' && oPack.vendor === 'poscenter') {
           await pInstallPoscenter(join(sWork, ...oPack.driver.name.split('/')), oPack.driver, sWork, fJobLog, { sDir: sPoscenterDir({ sPlatform }) });
         } else if (sPlatform === 'win32') {
           if (oStep.id === 'lm' && oStep.startOnly) await pStartWindowsLm(fJobLog);
@@ -642,7 +744,8 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
     // Проверка: службы подняли свои порты.
     // Посцентр: :4042 поднимет сам агент, когда загрузит драйвер, — после перезапуска.
     const aChecks = [['grpc', 'служба atol-grpc-service'], ['esm', 'оркестратор ЕСМ'], ['controller', 'контроллер ЛМ ЧЗ'], ['lm', 'ЛМ ЧЗ']]
-      .filter(([sKey]) => !(sKey === 'grpc' && oPack.vendor === 'poscenter'));
+      // Вики: :4041 поднимает DkktAgent внутри КОМ-прокси, когда тот держит ККТ, — после перевода ККТ на КОМ-прокси.
+      .filter(([sKey]) => !(sKey === 'grpc' && oPack.vendor !== 'atol'));
     for (const [sKey, sName] of aChecks) {
       const bOk = await pWaitPort(O_PORTS[sKey], sKey === 'lm' ? 90e3 : 60e3);
       fJobLog(`Проверка: ${sName} (порт ${O_PORTS[sKey]}) — ${bOk ? 'отвечает' : 'не отвечает'}`, bOk ? 'info' : 'warn');
@@ -735,9 +838,11 @@ export async function pPiotInstallCommand(aArgs, { pAsk = pAskTty } = {}) {
   let sPack = '';
   let bAccepted = false;
   let bLmCompat = false;
+  let sVikiPort = '';
   for (let n = 0; n < aArgs.length; n += 1) {
     if (aArgs[n] === '--accept-license') bAccepted = true;
     else if (aArgs[n] === '--lm-compat') bLmCompat = true;
+    else if (aArgs[n] === '--viki-port') sVikiPort = aArgs[++n] || '';
     else if (aArgs[n] === '--data') process.env.KKT_AGENT_DATA = aArgs[++n] || '';
     else if (aArgs[n].startsWith('--data=')) process.env.KKT_AGENT_DATA = aArgs[n].slice(7);
     else if (!sPack) sPack = aArgs[n];
@@ -768,7 +873,7 @@ export async function pPiotInstallCommand(aArgs, { pAsk = pAskTty } = {}) {
   const aPlan = aPiotPlan(oPack, oHave, { sLmFile: sPickLmFile('', sLmKind({ sOsRelease })) });
   fResetJobLog();
   const sNow = new Date().toISOString();
-  const oJob = { state: 'pending', pack: sPack, plan: aPlan, createdAt: sNow, by: 'command', ...(bLmCompat ? { lmCompat: true } : {}), licenseAcceptedAt: sNow, licenseAcceptedBy: `${process.env.SUDO_USER || 'root'} (команда)` };
+  const oJob = { state: 'pending', pack: sPack, plan: aPlan, createdAt: sNow, by: 'command', ...(bLmCompat ? { lmCompat: true } : {}), ...(sVikiPort ? { vikiPort: sVikiPort } : {}), licenseAcceptedAt: sNow, licenseAcceptedBy: `${process.env.SUDO_USER || 'root'} (команда)` };
   for (const oStep of aPlan) console.log(`${oStep.action === 'install' ? '+' : '='} ${oStep.title} ${oStep.version}${oStep.note ? ` (${oStep.note})` : ''}`);
   await pRunJob(oJob, { fLog, sPlatform: 'linux' });
   // Новый драйвер агент загрузит только после перезапуска.

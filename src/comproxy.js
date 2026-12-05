@@ -1,0 +1,183 @@
+// КОМ-прокси Кристалла (ComProxy, «Кристалл Сервис Интеграция») — связь ЕСМ
+// с ККТ Вики Принт по инструкции АО «ЕСП» «ЕСМ + Дримкас ComProxy» (v1.8):
+//
+//   Вики (USB) ⇄ КОМ-прокси ⇄ пара виртуальных портов ⇄ агент (kkt-core)
+//                    └─ DkktAgent.jar (модуль ЕСП) — gRPC :4041/:4042 для ЕСМ
+//
+// КОМ-прокси держит физический порт ККТ и сам ведёт обмен с ОФД, ОИСМ и ОКП
+// (IP — по адресам из настроек 77, 203, 93 ККТ): посылки обмена до агента не
+// доходят, и kkt-core выключать ничего не нужно — у Вики обмен начинает ККТ.
+// Агент говорит с ККТ через второй конец пары, как через обычный COM-порт.
+//
+// Режим TCP (start_pos_ip, pos_tcp_port) не берём: виртуальную пару КОМ-прокси
+// открывает и в нём, а TCP слушает на всех адресах (стенд, 05.12.2026).
+//
+// Откуда: страница загрузок Кристалла (S_PAGE) — агент берёт самую новую
+// версию для своей ОС; страница поменялась — известная ссылка.
+//   Linux:   COMProxy-<в>-Linux.rar → install_comproxy64_<в>_<сборка>.sh —
+//            скрипт с tar.gz (каталог /opt/comproxy с JRE). Сам скрипт не
+//            запускаем: под bash, а начинается с #!/bin/sh — на Debian (dash)
+//            не ставит ничего, и служба у него — init.d. Своё: пара socat в
+//            /run/kktsite-comproxy и две службы systemd.
+//   Windows: ComProxyWindows_Agent_<в>_<сборка>.zip → C:\ComProxy, com0com,
+//            служба ComProxySrv (procrun) — шаги install.cmd (сам он ждёт
+//            нажатия клавиши).
+
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { posix, win32 } from 'node:path';
+import { nCompareDotted } from './piot-pack.js';
+
+export const S_PAGE = 'https://crystals.ru/service/downloads/fiskalnyy-registrator-i-printer-chekov/kkt-pirit-2f/';
+const S_SITE = 'https://crystals.ru';
+
+// Страница Кристалла, 05.12.2026.
+const O_FALLBACK = {
+  windows: '/upload/iblock/3c0/bvbljsoim3viekw4hisqkr7fm9oo9rbw/ComProxyWindows_Agent_3.3.9_231.zip',
+  linux: '/upload/iblock/3d5/kjyj3yegixco7ap14no30s3u2sunpcjk/COMProxy-3.3.9-Linux.rar',
+};
+const O_RE = {
+  windows: /ComProxyWindows(?:_Agent)?_([\d.]+)_\d+\.zip$/i,
+  linux: /COMProxy-([\d.]+)-Linux\.rar$/i,
+};
+/** Нужен ComProxy не ниже 3.3.8: в нём загрузка DkktAgent (инструкция ЕСП). */
+export const S_MIN_VERSION = '3.3.8';
+
+/**
+ * Архив КОМ-прокси для ОС ('windows' | 'linux') со страницы Кристалла:
+ * { url, name, version } — новейший; на странице нет — известный.
+ */
+export function oPickComproxy(sHtml, sOs) {
+  const rRe = O_RE[sOs];
+  let sBest = '';
+  let sVersion = '';
+  for (const aMatch of String(sHtml).matchAll(/href="([^"]+)"/g)) {
+    const sHref = aMatch[1];
+    const aVer = rRe.exec(sHref);
+    if (aVer && nCompareDotted(aVer[1], S_MIN_VERSION) >= 0 && (!sBest || nCompareDotted(aVer[1], sVersion) > 0)) {
+      sBest = sHref;
+      sVersion = aVer[1];
+    }
+  }
+  if (!sBest) {
+    sBest = O_FALLBACK[sOs];
+    sVersion = rRe.exec(sBest)[1];
+  }
+  const sUrl = /^https?:/i.test(sBest) ? sBest : `${S_SITE}${sBest.startsWith('/') ? '' : '/'}${sBest}`;
+  return { url: sUrl, name: decodeURIComponent(sUrl.split('/').pop()), version: sVersion };
+}
+
+/** Известная версия (для плана до обращения к странице). */
+export const sKnownVersion = (sOs) => O_RE[sOs].exec(O_FALLBACK[sOs])[1];
+
+/** Каталог КОМ-прокси: Linux — /opt/comproxy (как у Кристалла), Windows — C:\ComProxy (как в инструкции ЕСП). */
+export const sComproxyDir = (sPlatform = process.platform) => (sPlatform === 'win32' ? 'C:\\ComProxy' : '/opt/comproxy');
+
+export const S_VERSION_FILE = '.kktsite-version';
+
+/** Версия поставленного КОМ-прокси: отметка мастера; поставлен вручную — true; нет — ''. */
+export function vComproxyVersion({ sPlatform = process.platform, sDir = sComproxyDir(sPlatform), fExists = existsSync, fRead = readFileSync } = {}) {
+  const fJoin = sPlatform === 'win32' ? win32.join : posix.join;
+  try {
+    return String(fRead(fJoin(sDir, S_VERSION_FILE), 'utf8')).trim() || true;
+  } catch { /* не мастер */ }
+  return fExists(fJoin(sDir, 'ComProxy.jar')) ? true : '';
+}
+
+// ——— Linux ———
+
+/** Каталог пары портов (RuntimeDirectory службы пары). */
+export const S_LINUX_PORTS = '/run/kktsite-comproxy';
+/** Конец пары, который держит КОМ-прокси (virtual_port). */
+export const S_LINUX_PROXY_END = `${S_LINUX_PORTS}/comproxy`;
+/** Конец пары для агента (virtual_port_out): его — в настройки ККТ. */
+export const S_LINUX_KKT_END = `${S_LINUX_PORTS}/kkt`;
+export const S_UNIT_PORTS = 'kktsite-comproxy-ports';
+export const S_UNIT = 'kktsite-comproxy';
+/** DkktAgent.jar из пакета esm-csi-dkkt. */
+export const S_LINUX_DKKT = '/opt/esp/dkkt/pirit';
+
+/**
+ * Порты Вики в /dev/serial/by-id (VCOM STM32, 0483:5740) — постоянные имена:
+ * ttyACM* меняется при переподключении.
+ */
+export function aVikiSerialById({ fList = (s) => readdirSync(s) } = {}) {
+  let aNames = [];
+  try { aNames = fList('/dev/serial/by-id'); } catch { /* нет USB-портов */ }
+  return aNames.filter((s) => /STMicroelectronics_STM32_Virtual_ComPort/i.test(s)).map((s) => `/dev/serial/by-id/${s}`);
+}
+
+/**
+ * ComProxy.ini. Скорость физического порта Вики по USB не важна (VCOM);
+ * агент к КОМ-прокси — 57600, как в образце Кристалла. start_agent —
+ * AgentService (связь с кабинетом ККТ Кристалла) не нужен.
+ */
+export function sComproxyIni({ sPhysical, sVirtual, sVirtualOut, sDkktDir, sSerial = '' }) {
+  return [
+    '#ComProxy — настроен сервером кассы (kktsite-agent), мастер ТС ПИоТ',
+    `physical_port=${sPhysical}`,
+    'physical_port_baudrate=57600',
+    `virtual_port=${sVirtual}`,
+    `virtual_port_out=${sVirtualOut}`,
+    'virtual_port_baudrate=57600',
+    'fr_connection_type=USB',
+    ...(sSerial ? [`fr_serial_number=${sSerial}`] : []),
+    'start_agent=false',
+    `dkkt_lib_path=${sDkktDir}`,
+    'log_level=ERROR',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Службы systemd: пара портов (socat; pty — группе dialout, как COM-порты
+ * агенту) и сам КОМ-прокси на своей JRE. Пара перезапустилась — КОМ-прокси
+ * тоже (BindsTo): старые pty уже не те.
+ */
+export function oLinuxUnits({ sDir = sComproxyDir('linux'), sSocat = '/usr/bin/socat' } = {}) {
+  const sPty = (sLink) => `PTY,link=${sLink},raw,echo=0,group=dialout,mode=660`;
+  return {
+    [`${S_UNIT_PORTS}.service`]: [
+      '[Unit]',
+      'Description=Пара виртуальных портов КОМ-прокси для ККТ Вики (kktsite-agent)',
+      '',
+      '[Service]',
+      'RuntimeDirectory=kktsite-comproxy',
+      'RuntimeDirectoryMode=0755',
+      `ExecStart=${sSocat} ${sPty(S_LINUX_PROXY_END)} ${sPty(S_LINUX_KKT_END)}`,
+      'Restart=always',
+      'RestartSec=2',
+      '',
+      '[Install]',
+      'WantedBy=multi-user.target',
+      '',
+    ].join('\n'),
+    [`${S_UNIT}.service`]: [
+      '[Unit]',
+      'Description=КОМ-прокси Кристалла для ККТ Вики и ЕСМ (kktsite-agent)',
+      `BindsTo=${S_UNIT_PORTS}.service`,
+      `After=${S_UNIT_PORTS}.service network-online.target`,
+      'Wants=network-online.target',
+      '',
+      '[Service]',
+      `WorkingDirectory=${sDir}`,
+      // Ссылки на pty появляются не сразу после запуска socat.
+      `ExecStartPre=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -e ${S_LINUX_PROXY_END} ] && exit 0; sleep 0.5; done; exit 1'`,
+      `ExecStart=${sDir}/jre/bin/java -Xms16m -Xmx64m -Dfile.encoding=UTF-8 -jar ${sDir}/ComProxy.jar ${sDir}`,
+      'Restart=always',
+      'RestartSec=5',
+      '',
+      '[Install]',
+      'WantedBy=multi-user.target',
+      '',
+    ].join('\n'),
+  };
+}
+
+/** Скрипт с tar.gz внутри архива КОМ-прокси для Linux: 64 бита — install_comproxy64_*, 32 — install_comproxy_*. */
+export function sLinuxInstaller(aNames, sArch = process.arch) {
+  const r64 = /(?:^|\/)install_comproxy64_[^/]*\.sh$/i;
+  const r32 = /(?:^|\/)install_comproxy_[^/]*\.sh$/i;
+  // JRE в архиве — только x86: на ARM КОМ-прокси не запустится.
+  const rRe = { x64: r64, ia32: r32 }[sArch];
+  return (rRe && aNames.find((s) => rRe.test(s))) || '';
+}

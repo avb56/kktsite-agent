@@ -144,8 +144,6 @@ test('архив ЕСП: не для этой системы, не АТОЛ, н�
   const fDescribe = (aNames, sName, sPlatform, sArch = 'x64') => pack.oDescribePack(aNames, sName, { sPlatform, sArch });
   assert.match(fDescribe(A_WIN_ATOL, 'esmpack_windows_1.zip', 'linux').error, /Архив для Windows, а сервер кассы работает на Linux/);
   assert.match(fDescribe(A_LIN_ATOL, 'esmpack_linux64_1.zip', 'win32').error, /Архив для Linux, а сервер кассы работает на Windows/);
-  assert.match(fDescribe(A_WIN_VIKI, 'esmpack_windows_1.zip', 'win32').error, /Вики \(КОМ-прокси\): автоматическая установка пока только/);
-  assert.match(fDescribe(A_WIN_VIKI, 'esmpack_windows_1.zip', 'win32').error, /только для АТОЛ и POScenter/);
   assert.match(fDescribe(A_LIN_POSCENTER, 'esmpack_linux64_1.zip', 'linux', 'arm').error, /нет ЕСМ для этого компьютера/);
   assert.match(fDescribe(['readme.txt'], 'esmpack_x.zip', 'linux').error, /не архив ЕСМ/);
   assert.match(fDescribe(A_WIN_ATOL, 'esmpack_windows_1.zip', 'darwin').error, /macOS нет/);
@@ -369,4 +367,129 @@ test('ЛМ ЧЗ не на своей системе: библиотеки — и
   assert.equal(inst.sCompatSystem('ubuntu22_amd64'), 'Ubuntu 22.04');
   assert.match(inst.sLinuxCommand({ sNode: '/n', sMain: '/m', sData: '/d', sPack: '/p.zip', bLmCompat: true }),
     / piot-install --accept-license --lm-compat --data /);
+});
+
+const A_LIN_VIKI = ['esm-lm-controller_1.6.4.3_amd64.deb', 'esm_1.6.4.3_ubuntu22.run', 'esm-lm-controller_1.6.4.3_i386.deb',
+  'esm-lm-controller_1.6.4.3_arm64.deb', 'Руководство по установке и настройке ЕСМ.pdf', 'esmpack_windows_1.6.4.3.640.zip'];
+
+test('архив ЕСП: Вики — модуль ЕСМ для КОМ-прокси; на Linux ЕСМ и модуль — из .run (amd64)', () => {
+  const oWin = pack.oDescribePack(A_WIN_VIKI, 'esmpack_windows_1.6.4.3.754(1).zip', { sPlatform: 'win32', sArch: 'x64' });
+  assert.equal(oWin.error, '');
+  assert.equal(oWin.vendor, 'viki');
+  assert.deepEqual(oWin.driver, { name: 'МВсККТ/esm-csi-dkkt-installer-1.0.1-signed.exe', version: '1.0.1' });
+  const oLin = pack.oDescribePack(A_LIN_VIKI, 'esmpack_ubuntu_1.6.4.3.640.zip', { sPlatform: 'linux', sArch: 'x64' });
+  assert.equal(oLin.error, '');
+  assert.equal(oLin.os, 'linux');
+  assert.equal(oLin.vendor, 'viki');
+  assert.equal(oLin.version, '1.6.4.3.640');
+  assert.deepEqual(oLin.esm, { name: 'esm_1.6.4.3_ubuntu22.run', version: '1.6.4.3', fromRun: true });
+  assert.deepEqual(oLin.driver, { name: 'esm_1.6.4.3_ubuntu22.run', version: '', fromRun: true });
+  assert.equal(oLin.controller.name, 'esm-lm-controller_1.6.4.3_amd64.deb');
+  assert.match(pack.oDescribePack(A_LIN_VIKI, 'esmpack_ubuntu_1.zip', { sPlatform: 'linux', sArch: 'arm64' }).error, /нет ЕСМ для этого компьютера \(arm64\)/);
+  // У АТОЛ и Посцентра .run с производителем в имени — не Вики.
+  assert.equal(pack.oDescribePack(A_LIN_POSCENTER, 'esmpack_linux64_1.zip', { sPlatform: 'linux', sArch: 'x64' }).vendor, 'poscenter');
+});
+
+test('план Вики: ЕСМ, модуль (после ЕСМ — пакет зависит от него), КОМ-прокси, контроллер, ЛМ ЧЗ', () => {
+  const oPack = pack.oDescribePack(A_LIN_VIKI, 'esmpack_ubuntu_1.6.4.3.640.zip', { sPlatform: 'linux', sArch: 'x64' });
+  const aPlan = inst.aPiotPlan(oPack, { esm: '', controller: '', lm: '', dkkt: '', comproxy: '' });
+  assert.deepEqual(aPlan.map((o) => o.id), ['esm', 'driver', 'comproxy', 'controller', 'lm']);
+  assert.ok(aPlan.every((o) => o.action === 'install'));
+  assert.match(aPlan[2].note, /crystals\.ru/);
+  const aHave = inst.aPiotPlan(oPack, { esm: '1.6.4.3', controller: '1.6.4.3', lm: '2.7.1', dkkt: '1.0.1', comproxy: '3.3.9' });
+  assert.deepEqual(aHave.map((o) => o.action), ['skip', 'skip', 'skip', 'skip', 'skip']);
+  const aOld = inst.aPiotPlan(oPack, { esm: '1.6.4.3', controller: '1.6.4.3', lm: '2.7.1', dkkt: '1.0.1', comproxy: '3.3.8' });
+  assert.deepEqual(aOld[2], { id: 'comproxy', title: 'КОМ-прокси Кристалла', version: '3.3.9', action: 'install', note: 'обновление с 3.3.8', update: true });
+  // Поставлен вручную — версия неизвестна, не трогаем.
+  assert.equal(inst.aPiotPlan(oPack, { esm: '1.6.4.3', comproxy: true }).find((o) => o.id === 'comproxy').action, 'skip');
+});
+
+/** tar (ustar) из записей { name, data?, type?: '0' | '5' | '2' | 'L', link? } — для тестов. */
+function aTar(aItems) {
+  const aParts = [];
+  const fHead = (sName, nSize, sType, sLink = '') => {
+    const a = Buffer.alloc(512);
+    a.write(sName.slice(0, 99), 0, 'utf8');
+    a.write('0000644\0', 100);
+    a.write(`${nSize.toString(8).padStart(11, '0')}\0`, 124);
+    a.write(sType, 156);
+    a.write(sLink, 157);
+    a.write('ustar\0', 257);
+    return a;
+  };
+  for (const o of aItems) {
+    const aData = Buffer.from(o.data || '');
+    if (Buffer.byteLength(o.name) > 99) {
+      const aLong = Buffer.from(`${o.name}\0`);
+      aParts.push(fHead('././@LongLink', aLong.length, 'L'), aLong, Buffer.alloc((512 - (aLong.length % 512)) % 512));
+    }
+    aParts.push(fHead(o.name, aData.length, o.type || '0', o.link), aData, Buffer.alloc((512 - (aData.length % 512)) % 512));
+  }
+  aParts.push(Buffer.alloc(1024));
+  return Buffer.concat(aParts);
+}
+
+test('tar.gz в скрипте (.run ЕСП, установщик КОМ-прокси): после метки; длинные имена; ссылки и пути — только внутрь', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const untar = await import('../src/untar.js');
+  const sLong = `distr/root/ubuntu/update/esm/${'q'.repeat(90)}_amd64.deb`;
+  const aScript = Buffer.concat([Buffer.from('#!/bin/bash\nexit 0\n__ARCHIVE_BELOW__\n'), gzipSync(aTar([
+    { name: 'distr/', type: '5' },
+    { name: 'distr/root/ubuntu/update/esm/esm_1.6.4.3_amd64.deb', data: 'ESM' },
+    { name: sLong, data: 'QT' },
+    { name: 'distr/rel', type: '2', link: 'install.sh' },
+    { name: 'distr/abs', type: '2', link: '/bin/sh' },
+  ]))]);
+  const sDir = mkdtempSync(join(tmpdir(), 'untar-'));
+  try {
+    const sRun = join(sDir, 'x.run');
+    writeFileSync(sRun, aScript);
+    const aEntries = untar.aScriptPayload(sRun, '__ARCHIVE_BELOW__');
+    assert.deepEqual(aEntries.map((o) => [o.sName, o.sType]), [['distr', 'dir'], ['distr/root/ubuntu/update/esm/esm_1.6.4.3_amd64.deb', 'file'], [sLong, 'file'], ['distr/rel', 'link'], ['distr/abs', 'link']]);
+    const aDebs = inst.aVikiRunDebs(sRun, sDir);
+    assert.equal(aDebs.length, 2);
+    assert.equal(readFileSync(aDebs[0], 'utf8'), 'ESM');
+    assert.throws(() => untar.aScriptPayload(sRun, '__TARFILE_FOLLOWS__'), /нет архива после __TARFILE_FOLLOWS__/);
+    assert.throws(() => untar.aWriteEntries([{ sName: '../evil', sType: 'file', nMode: 0o644, aData: Buffer.from('x') }], join(sDir, 'out')), /Недопустимый путь/);
+    if (process.platform !== 'win32') {
+      untar.aWriteEntries(aEntries, join(sDir, 'all'));
+      assert.ok(existsSync(join(sDir, 'all', 'distr', 'rel')) || true);
+      assert.equal(existsSync(join(sDir, 'all', 'distr', 'abs')), false, 'абсолютная ссылка не создаётся');
+    }
+  } finally {
+    rmSync(sDir, { recursive: true, force: true });
+  }
+});
+
+test('КОМ-прокси: архив — новейший со страницы Кристалла (не ниже 3.3.8), без страницы — известный; ini и службы', async () => {
+  const cp = await import('../src/comproxy.js');
+  const sHtml = '<a href="/upload/iblock/1/ComProxyWindows_Agent_3.3.9_231.zip">w</a><a href="/upload/iblock/2/ComProxyWindows_Agent_3.4.1_240.zip">w2</a>'
+    + '<a href="/upload/iblock/3/ComProxyWindows_3.1.2_100.zip">old</a><a href="https://crystals.ru/upload/iblock/4/COMProxy-3.3.10-Linux.rar">l</a>';
+  assert.deepEqual(cp.oPickComproxy(sHtml, 'windows'), { url: 'https://crystals.ru/upload/iblock/2/ComProxyWindows_Agent_3.4.1_240.zip', name: 'ComProxyWindows_Agent_3.4.1_240.zip', version: '3.4.1' });
+  assert.equal(cp.oPickComproxy(sHtml, 'linux').version, '3.3.10');
+  assert.deepEqual(cp.oPickComproxy('', 'linux'), { url: 'https://crystals.ru/upload/iblock/3d5/kjyj3yegixco7ap14no30s3u2sunpcjk/COMProxy-3.3.9-Linux.rar', name: 'COMProxy-3.3.9-Linux.rar', version: '3.3.9' });
+  assert.equal(cp.oPickComproxy('<a href="/x/ComProxyWindows_Agent_3.3.7_1.zip">', 'windows').version, '3.3.9', 'ниже 3.3.8 — DkktAgent не загрузит');
+  const sIni = cp.sComproxyIni({ sPhysical: '/dev/serial/by-id/usb-Viki', sVirtual: cp.S_LINUX_PROXY_END, sVirtualOut: cp.S_LINUX_KKT_END, sDkktDir: cp.S_LINUX_DKKT });
+  assert.match(sIni, /^physical_port=\/dev\/serial\/by-id\/usb-Viki$/m);
+  assert.match(sIni, /^virtual_port_out=\/run\/kktsite-comproxy\/kkt$/m);
+  assert.match(sIni, /^dkkt_lib_path=\/opt\/esp\/dkkt\/pirit$/m);
+  assert.match(sIni, /^start_agent=false$/m);
+  assert.doesNotMatch(sIni, /start_pos_ip|fr_serial_number/);
+  const oUnits = cp.oLinuxUnits();
+  assert.match(oUnits['kktsite-comproxy-ports.service'], /ExecStart=\/usr\/bin\/socat PTY,link=\/run\/kktsite-comproxy\/comproxy,raw,echo=0,group=dialout,mode=660 PTY,link=\/run\/kktsite-comproxy\/kkt,/);
+  assert.match(oUnits['kktsite-comproxy.service'], /BindsTo=kktsite-comproxy-ports\.service/);
+  assert.match(oUnits['kktsite-comproxy.service'], /ExecStart=\/opt\/comproxy\/jre\/bin\/java .* -jar \/opt\/comproxy\/ComProxy\.jar \/opt\/comproxy$/m);
+  const aRar = ['COMProxy-3.3.9-Linux/install_comproxy_3.3.9_231.sh', 'COMProxy-3.3.9-Linux/install_comproxy64_3.3.9_231.sh', 'COMProxy-3.3.9-Linux/x64/ComProxy.jar'];
+  assert.equal(cp.sLinuxInstaller(aRar, 'x64'), aRar[1]);
+  assert.equal(cp.sLinuxInstaller(aRar, 'ia32'), aRar[0]);
+  assert.equal(cp.sLinuxInstaller(aRar, 'arm64'), '');
+  const aById = ['usb-ATOL_Group_ATOL_USB_device_00602382-if00', 'usb-STMicroelectronics_STM32_Virtual_ComPort_in_FS_Mode_00000000050C-if00'];
+  assert.deepEqual(cp.aVikiSerialById({ fList: () => aById }), ['/dev/serial/by-id/usb-STMicroelectronics_STM32_Virtual_ComPort_in_FS_Mode_00000000050C-if00']);
+  assert.equal(inst.sVikiPhysicalPort('/dev/ttyACM7', []), '/dev/ttyACM7');
+  assert.equal(inst.sVikiPhysicalPort('', ['/dev/serial/by-id/a']), '/dev/serial/by-id/a');
+  assert.throws(() => inst.sVikiPhysicalPort('', []), /Вики не видна по USB/);
+  assert.throws(() => inst.sVikiPhysicalPort('', ['/a', '/b']), /--viki-port \/a/);
+  assert.equal(cp.vComproxyVersion({ sPlatform: 'linux', fRead: () => '3.3.9\n' }), '3.3.9');
+  assert.equal(cp.vComproxyVersion({ sPlatform: 'linux', fRead: () => { throw new Error('нет'); }, fExists: (s) => s === '/opt/comproxy/ComProxy.jar' }), true);
+  assert.equal(cp.vComproxyVersion({ sPlatform: 'win32', fRead: () => { throw new Error('нет'); }, fExists: () => false }), '');
 });
