@@ -343,25 +343,14 @@ const O_ATOL_CODES = {
   741: 'драйвер этой разрядности не ставится на 32-битную Windows',
 };
 
-// Установщики из архива запускаются от SYSTEM — только с действительной
-// подписью АО «ЕСП» (так подписаны и ЕСМ, и контроллер, и драйвер АТОЛ в
-// архиве; сертификат — GlobalSign). Иначе подложенный в «Загрузки» архив
-// выполнил бы что угодно с правами системы.
-const A_SIGNERS = [/\bO="?JSC ESP\b/i];
-
-export function sSignatureProblem(sOutput, aSigners = A_SIGNERS) {
-  const [sStatus = '', sSubject = ''] = String(sOutput).trim().split('|');
-  if (sStatus !== 'Valid') return `подпись файла недействительна (${sStatus || 'нет ответа PowerShell'})`;
-  if (!aSigners.some((r) => r.test(sSubject))) return `файл подписан не АО «ЕСП» (${sSubject})`;
-  return '';
-}
-
-// Установщики ЕСП, выпущенные без подписи, — по SHA-256 файла: контроллер ЛМ
-// ЧЗ в архиве 1.6.3.0.123 не подписан (в 1.6.4.3 — уже подписан).
+// Подпись установщиков Windows не проверяем (решение пользователя,
+// 05.12.2026): ЕСП подписывает их не всегда (контроллер ЛМ ЧЗ 1.6.3.0.123 —
+// без подписи), а отказ в установке — только недовольные пользователи. Архив
+// пользователь сам скачивает в кабинете ЕСП, что запускать на своём ПК —
+// решает он. В журнал — SHA-256 каждого файла: потом видно, что ставилось.
+//
+// Драйвер Посцентра fr_drv_ng (piot-pack.js) — пока только проверенные архивы.
 const O_KNOWN_UNSIGNED = {
-  e5f30c9ed0233bd2c02ae712f642071748656be5a44278266574353a24fe6af4: 'esm-lm-controller_1.6.3.0-windows-setup.exe (esmpack_windows_1.6.3.0.123)',
-  // Драйвер Посцентра fr_drv_ng: библиотеки без подписи, агент грузит их в
-  // свой процесс (SYSTEM на Windows) — только проверенные архивы.
   b7f5c4504f8ff7b15cc93eb49b476b71fd74e1dd7bdde18fc6d0cd16eede647c: 'fr_drv_ng_linux_1.9.1-111.zip (esmpack_linux64_1.6.4.3.640)',
   '6d07079028e283433e20a9a87f4be0cb6276d798e4a57bb7137569e49bc06130': 'fr_drv_ng_windows_1.9.1-134.zip (esmpack_windows_1.6.4.3.754)',
 };
@@ -377,22 +366,8 @@ export function bKnownUnsigned(sSha256) {
   return Object.prototype.hasOwnProperty.call(O_KNOWN_UNSIGNED, sSha256);
 }
 
-async function pCheckSignature(sFile, fJobLog = () => {}) {
-  const sSha256 = await pSha256(sFile);
-  if (bKnownUnsigned(sSha256)) {
-    fJobLog(`${basename(sFile)}: без подписи, но совпадает с известным файлом ЕСП (${O_KNOWN_UNSIGNED[sSha256]}, SHA-256 ${sSha256.slice(0, 12)}…)`);
-    return;
-  }
-  // Путь — через переменную окружения: без экранирования в командной строке.
-  const { nCode, sOut } = await pRun('powershell', ['-NoProfile', '-NonInteractive', '-Command',
-    "$s = Get-AuthenticodeSignature -FilePath $env:KKT_AGENT_SIGNED_FILE; Write-Output ($s.Status.ToString() + '|' + $s.SignerCertificate.Subject)"],
-  { oEnv: { KKT_AGENT_SIGNED_FILE: sFile }, nTimeoutMs: 120e3 });
-  const sProblem = nCode === 0 ? sSignatureProblem(sOut) : `PowerShell не проверил подпись (код ${nCode})`;
-  if (sProblem) throw new Error(`${basename(sFile)}: ${sProblem} — не запускаю`);
-}
-
 async function pRunWindowsStep(oStep, sFile, fJobLog) {
-  await pCheckSignature(sFile, fJobLog);
+  fJobLog(`${basename(sFile)}: SHA-256 ${await pSha256(sFile)}`);
   const aArgs = oStep.id === 'driver' ? ['/S', '/AcceptLicense'] : ['/S'];
   fJobLog(`${oStep.title}: ${basename(sFile)} ${aArgs.join(' ')}`);
   const { nCode } = await pRun(sFile, aArgs);

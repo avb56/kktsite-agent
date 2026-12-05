@@ -230,16 +230,6 @@ test('ЛМ ЧЗ: файл — со страницы оператора (нове
   assert.equal(inst.sLmKind({ sPlatform: 'darwin' }), '');
 });
 
-test('подпись установщика: только действительная подпись АО «ЕСП»', () => {
-  const sEsp = 'E=it@ao-esp.ru, CN=JSC ESP, O=JSC ESP, L=Moscow, S=Moscow, C=RU';
-  assert.equal(inst.sSignatureProblem(`Valid|${sEsp}\r\n`), '');
-  assert.match(inst.sSignatureProblem(`NotSigned|`), /недействительна \(NotSigned\)/);
-  assert.match(inst.sSignatureProblem(`HashMismatch|${sEsp}`), /недействительна \(HashMismatch\)/);
-  assert.match(inst.sSignatureProblem('Valid|CN=Evil Corp, O=Evil Corp'), /подписан не АО «ЕСП»/);
-  assert.match(inst.sSignatureProblem('Valid|CN=JSC ESPionage, O=JSC ESPionage'), /подписан не АО «ЕСП»/);
-  assert.match(inst.sSignatureProblem(''), /нет ответа PowerShell/);
-});
-
 test('команда для Linux: пути в кавычках, апостроф не ломает команду', () => {
   assert.equal(inst.sLinuxCommand({ sNode: '/opt/kktsite-agent/current/node/node', sMain: '/opt/kktsite-agent/current/app/src/main.js',
     sData: "/home/o'neil/.config/kktsite-agent", sPack: '/home/kassa/Загрузки/esmpack_linux64_1.6.4.3.754.zip' }),
@@ -290,8 +280,8 @@ test('журнал установщиков: без цветовых кодов 
   assert.deepEqual(inst.aMissingDeps('E: Unable to locate package'), []);
 });
 
-test('подпись: неподписанный установщик ЕСП пускается только по известной SHA-256', () => {
-  assert.equal(inst.bKnownUnsigned('e5f30c9ed0233bd2c02ae712f642071748656be5a44278266574353a24fe6af4'), true, 'контроллер ЛМ ЧЗ 1.6.3.0');
+test('драйвер Посцентра: известные архивы — по SHA-256', () => {
+  assert.equal(inst.bKnownUnsigned('b7f5c4504f8ff7b15cc93eb49b476b71fd74e1dd7bdde18fc6d0cd16eede647c'), true, 'fr_drv_ng 1.9.1-111');
   assert.equal(inst.bKnownUnsigned('0'.repeat(64)), false);
   assert.equal(inst.bKnownUnsigned('constructor'), false);
 });
