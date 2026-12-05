@@ -280,12 +280,6 @@ test('журнал установщиков: без цветовых кодов 
   assert.deepEqual(inst.aMissingDeps('E: Unable to locate package'), []);
 });
 
-test('драйвер Посцентра: известные архивы — по SHA-256', () => {
-  assert.equal(inst.bKnownUnsigned('b7f5c4504f8ff7b15cc93eb49b476b71fd74e1dd7bdde18fc6d0cd16eede647c'), true, 'fr_drv_ng 1.9.1-111');
-  assert.equal(inst.bKnownUnsigned('0'.repeat(64)), false);
-  assert.equal(inst.bKnownUnsigned('constructor'), false);
-});
-
 test('План: ЛМ ЧЗ стоит, но службы остановлены — только запуск служб', () => {
   const oPack = { driver: { version: '10.10.8.24' }, esm: { version: '1.6.3.0' }, controller: { version: '1.6.3.0' } };
   const oLm = inst.aPiotPlan(oPack, { driver: { version: '10.10.8.24', grpc: true }, esm: '1.6.3.0', controller: true, lm: false, lmStopped: true },
@@ -314,7 +308,7 @@ test('архив ЕСП: Посцентр — кроссплатформенны
   assert.equal(pack.sPoscenterDir({ sPlatform: 'linux' }), '/opt/fr_drv_ng');
 });
 
-test('план Посцентра: драйвер по отметке версии; ставится только проверенный архив, файлы — в каталог драйвера', async () => {
+test('план Посцентра: драйвер по отметке версии; файлы — в каталог драйвера, SHA-256 архива — в журнал', async () => {
   const oPack = pack.oDescribePack(A_LIN_POSCENTER, 'esmpack_linux64_1.6.4.3.640.zip', { sPlatform: 'linux', sArch: 'x64' });
   const fDriver = (vHave) => inst.aPiotPlan(oPack, { esm: '', controller: false, lm: false, poscenter: vHave }).find((o) => o.id === 'driver');
   assert.equal(fDriver('').action, 'install');
@@ -329,9 +323,9 @@ test('план Посцентра: драйвер по отметке верси
   const sOuter = sWriteZip('fr_drv_ng_linux_1.9.1-111.zip', [{ name: 'fr_drv_ng_linux_x86_64_1.9.1-111-gabc.zip', data: oInner }]);
   const sDir = join(sTmp, 'fr_drv_ng');
   const oDriver = { version: '1.9.1-111', arch: 'x86_64' };
-  await assert.rejects(inst.pInstallPoscenter(sOuter, oDriver, mkdtempSync(join(sTmp, 'w-')), () => {}, { sDir }), /ещё не проверял/);
-  assert.equal(existsSync(sDir), false);
-  await inst.pInstallPoscenter(sOuter, oDriver, mkdtempSync(join(sTmp, 'w-')), () => {}, { sDir, fKnown: () => true });
+  const aLog = [];
+  await inst.pInstallPoscenter(sOuter, oDriver, mkdtempSync(join(sTmp, 'w-')), (sLine) => aLog.push(sLine), { sDir });
+  assert.match(aLog[0], /^fr_drv_ng_linux_1\.9\.1-111\.zip: SHA-256 [0-9a-f]{64}$/);
   assert.equal(readFileSync(join(sDir, 'libclassic_fr_drv_ng.so'), 'utf8'), 'so');
   assert.equal(readFileSync(join(sDir, 'libs', 'libmp_ts_piot.so'), 'utf8'), 'piot');
   assert.equal(inst.sPoscenterVersion({ sPlatform: 'linux', sDir }), '1.9.1-111');

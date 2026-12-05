@@ -348,22 +348,13 @@ const O_ATOL_CODES = {
 // без подписи), а отказ в установке — только недовольные пользователи. Архив
 // пользователь сам скачивает в кабинете ЕСП, что запускать на своём ПК —
 // решает он. В журнал — SHA-256 каждого файла: потом видно, что ставилось.
-//
-// Драйвер Посцентра fr_drv_ng (piot-pack.js) — пока только проверенные архивы.
-const O_KNOWN_UNSIGNED = {
-  b7f5c4504f8ff7b15cc93eb49b476b71fd74e1dd7bdde18fc6d0cd16eede647c: 'fr_drv_ng_linux_1.9.1-111.zip (esmpack_linux64_1.6.4.3.640)',
-  '6d07079028e283433e20a9a87f4be0cb6276d798e4a57bb7137569e49bc06130': 'fr_drv_ng_windows_1.9.1-134.zip (esmpack_windows_1.6.4.3.754)',
-};
+// Так же и драйвер Посцентра fr_drv_ng: без подписи, по хэшу не отбираем.
 
 /** SHA-256 файла потоком (установщики — сотни мегабайт). */
 async function pSha256(sFile) {
   const oHash = createHash('sha256');
   await pipeline(createReadStream(sFile), oHash);
   return oHash.digest('hex');
-}
-
-export function bKnownUnsigned(sSha256) {
-  return Object.prototype.hasOwnProperty.call(O_KNOWN_UNSIGNED, sSha256);
 }
 
 async function pRunWindowsStep(oStep, sFile, fJobLog) {
@@ -465,19 +456,14 @@ async function pLmDownload(sWork, fJobLog, oOpts) {
 }
 
 /**
- * Драйвер Посцентра: внешний архив fr_drv_ng_<ос>_<в>.zip (только известный —
- * библиотеки без подписи) → вложенный под архитектуру → dist/<сборка>/<арх>/… в
+ * Драйвер Посцентра: внешний архив fr_drv_ng_<ос>_<в>.zip (SHA-256 — в
+ * журнал) → вложенный под архитектуру → dist/<сборка>/<арх>/… в
  * sDir. Windows: из dynamic/ — прямо в sDir (там агент ищет
  * classic_fr_drv_ng.dll). Файлы — через временное имя и переименование:
  * агент на Linux может держать старую библиотеку открытой.
  */
-export async function pInstallPoscenter(sOuter, oDriver, sWork, fJobLog, { sDir = sPoscenterDir(), fKnown = bKnownUnsigned } = {}) {
-  const sSha256 = await pSha256(sOuter);
-  if (!fKnown(sSha256)) {
-    throw new Error(`эту версию драйвера Посцентра (${basename(sOuter)}, SHA-256 ${sSha256.slice(0, 12)}…) сервер кассы ещё не проверял — `
-      + 'установите драйвер вручную и укажите путь к нему на вкладке «Общие»');
-  }
-  fJobLog(`${basename(sOuter)}: проверенный архив драйвера (SHA-256 ${sSha256.slice(0, 12)}…)`);
+export async function pInstallPoscenter(sOuter, oDriver, sWork, fJobLog, { sDir = sPoscenterDir() } = {}) {
+  fJobLog(`${basename(sOuter)}: SHA-256 ${await pSha256(sOuter)}`);
   const rInner = new RegExp(`(^|/)fr_drv_ng_[a-z]+_${oDriver.arch}_[^/]*\\.zip$`, 'i');
   const sInnerName = aZipEntries(sOuter).map((o) => o.sName).find((s) => rInner.test(s));
   if (!sInnerName) throw new Error(`в архиве драйвера нет сборки для ${oDriver.arch}`);
