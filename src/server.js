@@ -398,9 +398,9 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
           return fSend(oRes, 200, await pSavePack(oReq, oUrl.searchParams.get('name') || ''));
         }
         if (sPath === '/api/v2/agentPiotInstall' && sMethod === 'POST') {
-          const { action, pack, acceptLicense } = await pReadJson(oReq);
+          const { action, pack, acceptLicense, lmCompat } = await pReadJson(oReq);
           // Linux: окно терминала на рабочем столе с командой установки (sudo спросит пароль там).
-          if (action === 'terminal') return fSend(oRes, 200, await pOpenInstallTerminal({ sPack: String(pack || ''), bAccepted: acceptLicense === true }));
+          if (action === 'terminal') return fSend(oRes, 200, await pOpenInstallTerminal({ sPack: String(pack || ''), bAccepted: acceptLicense === true, bLmCompat: lmCompat === true }));
           if (action !== 'install') throw new AgentError(400, "action: 'install' или 'terminal' (с pack — путь архива из списка)");
           if (oRestart?.bInstalling) throw new AgentError(409, 'Установка ТС ПИоТ уже идёт');
           if (!oRestart?.bCan) throw new AgentError(409, 'Сервер запущен не службой — установка ТС ПИоТ невозможна: после неё сервер должен перезапуститься');

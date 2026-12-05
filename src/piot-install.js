@@ -317,9 +317,9 @@ export function fResetJobLog() {
 // ——— запуск установщиков ———
 
 /** Запустить программу, дождаться: { nCode, sOut } (вывод — последние 8 КБ). */
-function pRun(sFile, aArgs, { sInput = null, nTimeoutMs = 30 * 60e3, oEnv } = {}) {
+function pRun(sFile, aArgs, { sInput = null, nTimeoutMs = 30 * 60e3, oEnv, sCwd } = {}) {
   return new Promise((fResolve, fReject) => {
-    const oChild = spawn(sFile, aArgs, { windowsHide: true, env: oEnv ? { ...process.env, ...oEnv } : process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const oChild = spawn(sFile, aArgs, { windowsHide: true, cwd: sCwd, env: oEnv ? { ...process.env, ...oEnv } : process.env, stdio: ['pipe', 'pipe', 'pipe'] });
     let sOut = '';
     const fAdd = (o) => { sOut = (sOut + o.toString('utf8')).slice(-8192); };
     oChild.stdout.on('data', fAdd);
@@ -436,6 +436,49 @@ export function oAtolDebs(aNames, sArch) {
     aCore: ['libfptr10', 'atol-grpc-service', 'mdl', 'upd'].map(fFind),
     aExtra: ['libfptr10-gui', 'fptr10-test-util'].map(fFind).filter(Boolean),
   };
+}
+
+// ЛМ ЧЗ на системе новее той, под которую его собрал оператор (Debian 12–13,
+// Ubuntu 24): его библиотек (libicu67, libssl1.1 …) нет в её репозиториях.
+// По выбору пользователя (--lm-compat) — доставить их из репозиториев той
+// системы, под которую собран ЛМ ЧЗ. Им, как и самой этой системе, больше не
+// выпускают исправлений — поэтому только по выбору, со словами об этом.
+// apt — со своим списком источников и каталогами в рабочей папке: настройки
+// системы не меняются, подписи репозиториев проверяет apt (ключи Debian 11 —
+// в debian-archive-keyring, Ubuntu 22.04 — в ubuntu-keyring).
+export function aCompatSources(sKind) {
+  if (sKind.startsWith('debian11_')) {
+    // Debian 11 снят с поддержки: обновления безопасности — только в архиве.
+    return ['deb http://archive.debian.org/debian bullseye main', 'deb http://archive.debian.org/debian-security bullseye-security main'];
+  }
+  if (sKind.startsWith('ubuntu22_')) {
+    const sUrl = sKind.endsWith('_arm64') ? 'http://ports.ubuntu.com/ubuntu-ports' : 'http://archive.ubuntu.com/ubuntu';
+    return ['jammy', 'jammy-updates', 'jammy-security'].map((s) => `deb ${sUrl} ${s} main universe`);
+  }
+  return [];
+}
+
+export const sCompatSystem = (sKind) => (sKind.startsWith('ubuntu22_') ? 'Ubuntu 22.04' : 'Debian 11');
+
+async function pCompatDebs(sKind, aPackages, sWork, fJobLog) {
+  const sDir = join(sWork, 'lm-compat');
+  for (const s of ['lists/partial', 'cache/archives/partial', 'debs']) mkdirSync(join(sDir, s), { recursive: true });
+  writeFileSync(join(sDir, 'sources.list'), `${aCompatSources(sKind).join('\n')}\n`);
+  const aOpts = [
+    `Dir::Etc::SourceList=${join(sDir, 'sources.list')}`, 'Dir::Etc::SourceParts=/nonexistent',
+    `Dir::State::Lists=${join(sDir, 'lists')}`, `Dir::Cache=${join(sDir, 'cache')}`,
+    'APT::Sandbox::User=root', 'Acquire::Check-Valid-Until=false', 'Acquire::Languages=none',
+  ].flatMap((s) => ['-o', s]);
+  fJobLog(`ЛМ ЧЗ: библиотеки ${aPackages.join(', ')} — из репозиториев ${sCompatSystem(sKind)}`);
+  const oUpdate = await pRun('apt-get', [...aOpts, 'update'], { nTimeoutMs: 10 * 60e3 });
+  if (oUpdate.nCode !== 0) {
+    for (const sLine of aLogLines(oUpdate.sOut)) fJobLog(`  ${sLine}`);
+    throw new Error(`не загрузился список пакетов ${sCompatSystem(sKind)} (код ${oUpdate.nCode})`);
+  }
+  const oGet = await pRun('apt-get', [...aOpts, 'download', ...aPackages], { nTimeoutMs: 10 * 60e3, sCwd: join(sDir, 'debs') });
+  for (const sLine of aLogLines(oGet.sOut)) fJobLog(`  ${sLine}`);
+  if (oGet.nCode !== 0) throw new Error(`библиотеки ${aPackages.join(', ')} не загрузились из ${sCompatSystem(sKind)} (код ${oGet.nCode})`);
+  return readdirSync(join(sDir, 'debs')).filter((s) => s.endsWith('.deb')).map((s) => join(sDir, 'debs', s));
 }
 
 async function pLmDownload(sWork, fJobLog, oOpts) {
@@ -556,14 +599,25 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
           const sDeb = await pLmDownload(sWork, fJobLog, { sPlatform, sOsRelease });
           // Пакет regime спрашивает в postinst: логин, пароль, адрес сервера,
           // прокси — отвечаем на всё (пустой адрес — https://rsapi.crpt.ru).
-          try {
-            await pAptInstall([sDeb], fJobLog, { sInput: `${S_LM_USER}\n${S_LM_PASSWORD}\n\n\n` });
-          } catch (oError) {
-            // Оператор собирает ЛМ ЧЗ под Ubuntu 22.04 и Debian 11: на других
-            // выпусках (Debian 12–13 — 04.12.2026 на стенде) нет его библиотек.
-            if (!oError.aMissing?.length) throw oError;
-            const sSystem = (/^PRETTY_NAME=["']?([^"'\n]*)/m.exec(sOsRelease) || [])[1] || 'эта система';
-            throw new Error(`${oError.message}. Оператор выпускает ЛМ ЧЗ для Ubuntu 22.04 и Debian 11, а здесь — ${sSystem}`);
+          const sKind = sLmKind({ sPlatform, sOsRelease });
+          const aLibs = [];
+          for (let nRound = 0; ; nRound += 1) {
+            try {
+              await pAptInstall([...aLibs, sDeb], fJobLog, { sInput: `${S_LM_USER}\n${S_LM_PASSWORD}\n\n\n` });
+              break;
+            } catch (oError) {
+              // Оператор собирает ЛМ ЧЗ под Ubuntu 22.04 и Debian 11: на других
+              // выпусках (Debian 12–13 — 04.12.2026 на стенде) нет его библиотек.
+              if (!oError.aMissing?.length) throw oError;
+              if (oJob.lmCompat && nRound < 3) {
+                aLibs.push(...await pCompatDebs(sKind, oError.aMissing, sWork, fJobLog));
+                continue;
+              }
+              const sSystem = (/^PRETTY_NAME=["']?([^"'\n]*)/m.exec(sOsRelease) || [])[1] || 'эта система';
+              oStep.missing = oError.aMissing;
+              oStep.compatFrom = sCompatSystem(sKind);
+              throw Object.assign(new Error(`${oError.message}. Оператор выпускает ЛМ ЧЗ для Ubuntu 22.04 и Debian 11, а здесь — ${sSystem}`), { bSystem: true });
+            }
           }
         } else {
           const sDeb = join(sWork, ...oPack[oStep.id].name.split('/'));
@@ -576,7 +630,11 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
         oStep.status = 'failed';
         oStep.error = oError.message;
         if (oStep.id !== 'lm') throw new Error(oError.message.startsWith(oStep.title) ? oError.message : `${oStep.title}: ${oError.message}`);
-        aWarnings.push(`ЛМ ЧЗ не установлен: ${oError.message}. Установите его вручную — инструкция на docs.kktsite.ru/marking/lm`);
+        // Не та система — вручную тоже не встанет: варианты — на странице
+        // (другой компьютер или библиотеки из Debian 11 / Ubuntu 22.04).
+        aWarnings.push(oError.bSystem
+          ? `ЛМ ЧЗ не установлен: ${oError.message}. Варианты — на странице сервера кассы, шаг «Установка»`
+          : `ЛМ ЧЗ не установлен: ${oError.message}. Установите его вручную — инструкция на docs.kktsite.ru/marking/lm`);
         fJobLog(aWarnings[aWarnings.length - 1], 'warn');
       }
       fSaveJob(oJob);
@@ -625,10 +683,10 @@ export function oPendingJob() {
 }
 
 /** Linux: строка команды для терминала (пути — в одинарных кавычках). */
-export function sLinuxCommand({ sNode, sMain, sData, sPack }) {
+export function sLinuxCommand({ sNode, sMain, sData, sPack, bLmCompat = false }) {
   const fQ = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
   // Команду страница показывает только после галки согласия — флаг и есть это согласие.
-  return `sudo ${fQ(sNode)} ${fQ(sMain)} piot-install --accept-license --data ${fQ(sData)} ${fQ(sPack)}`;
+  return `sudo ${fQ(sNode)} ${fQ(sMain)} piot-install --accept-license${bLmCompat ? ' --lm-compat' : ''} --data ${fQ(sData)} ${fQ(sPack)}`;
 }
 
 /** Ссылки на условия: оферта АО «ЕСП» (на неё ссылается соглашение ЕСМ, п. 5), страница ЛМ ЧЗ оператора. */
@@ -676,8 +734,10 @@ function fLogConsent(oJob, fJobLog) {
 export async function pPiotInstallCommand(aArgs, { pAsk = pAskTty } = {}) {
   let sPack = '';
   let bAccepted = false;
+  let bLmCompat = false;
   for (let n = 0; n < aArgs.length; n += 1) {
     if (aArgs[n] === '--accept-license') bAccepted = true;
+    else if (aArgs[n] === '--lm-compat') bLmCompat = true;
     else if (aArgs[n] === '--data') process.env.KKT_AGENT_DATA = aArgs[++n] || '';
     else if (aArgs[n].startsWith('--data=')) process.env.KKT_AGENT_DATA = aArgs[n].slice(7);
     else if (!sPack) sPack = aArgs[n];
@@ -708,7 +768,7 @@ export async function pPiotInstallCommand(aArgs, { pAsk = pAskTty } = {}) {
   const aPlan = aPiotPlan(oPack, oHave, { sLmFile: sPickLmFile('', sLmKind({ sOsRelease })) });
   fResetJobLog();
   const sNow = new Date().toISOString();
-  const oJob = { state: 'pending', pack: sPack, plan: aPlan, createdAt: sNow, by: 'command', licenseAcceptedAt: sNow, licenseAcceptedBy: `${process.env.SUDO_USER || 'root'} (команда)` };
+  const oJob = { state: 'pending', pack: sPack, plan: aPlan, createdAt: sNow, by: 'command', ...(bLmCompat ? { lmCompat: true } : {}), licenseAcceptedAt: sNow, licenseAcceptedBy: `${process.env.SUDO_USER || 'root'} (команда)` };
   for (const oStep of aPlan) console.log(`${oStep.action === 'install' ? '+' : '='} ${oStep.title} ${oStep.version}${oStep.note ? ` (${oStep.note})` : ''}`);
   await pRunJob(oJob, { fLog, sPlatform: 'linux' });
   // Новый драйвер агент загрузит только после перезапуска.
@@ -784,7 +844,7 @@ read _
  * терминала, рабочий стол не передал DISPLAY) — ошибка, страница оставляет
  * команду для копирования.
  */
-export async function pOpenInstallTerminal({ sPack, bAccepted = false }) {
+export async function pOpenInstallTerminal({ sPack, bAccepted = false, bLmCompat = false }) {
   if (process.platform !== 'linux') throw new PiotInstallError('Окно терминала — только на Linux');
   if (!bAccepted) throw new PiotInstallError('Примите условия лицензий устанавливаемых программ — галка перед кнопкой');
   const oKnown = aKnownPacks().find((o) => o.path === sPack);
@@ -796,7 +856,7 @@ export async function pOpenInstallTerminal({ sPack, bAccepted = false }) {
   if (!aTerm) throw new PiotInstallError('Терминал не найден — выполните команду ниже в терминале сами');
   const sScript = join(sDataDir(), 'piot-install-terminal.sh');
   mkdirSync(sDataDir(), { recursive: true });
-  writeFileSync(sScript, sTerminalScript(sCommandFor(sPack)), { mode: 0o700 });
+  writeFileSync(sScript, sTerminalScript(sCommandFor(sPack, { bLmCompat })), { mode: 0o700 });
   chmodSync(sScript, 0o700);
   const sRuntime = `/run/user/${process.getuid()}`;
   const { nCode, sOut } = await pRun('systemd-run', ['--user', '--collect', '--quiet', `--unit=kktsite-piot-install-${Date.now()}`,
@@ -811,9 +871,10 @@ export async function pOpenInstallTerminal({ sPack, bAccepted = false }) {
 }
 
 /** Команда Linux для архива sPack: тем же node и main.js, что служба. */
-function sCommandFor(sPack) {
+function sCommandFor(sPack, { bLmCompat = false } = {}) {
   const oLayout = oInstallLayout();
   return sLinuxCommand({
+    bLmCompat,
     sNode: oLayout?.sCurrentNode ?? process.execPath,
     sMain: oLayout?.sCurrentMain ?? join(dirname(fileURLToPath(import.meta.url)), 'main.js'),
     sData: sDataDir(),
@@ -855,6 +916,13 @@ export async function pInstallState({ sPack = '', sVendor = '', sDriverVersion =
     if (sPlatform === 'linux') try { sOsRelease = readFileSync('/etc/os-release', 'utf8'); } catch { /* нет */ }
     oResult.plan = aPiotPlan(oPack, await pInstalled({ sDriverVersion }), { sLmFile: sPickLmFile('', sLmKind({ sOsRelease })) });
     if (sPlatform === 'linux') oResult.command = sCommandFor(oResult.pack.path);
+    // ЛМ ЧЗ не встал из-за системы (нет его библиотек) — страница предложит
+    // выбор: другой компьютер или библиотеки из той системы, под которую он собран.
+    const oLmStep = oResult.job?.plan?.find((o) => o.id === 'lm' && o.missing?.length);
+    if (sPlatform === 'linux' && oLmStep && oResult.plan.some((o) => o.id === 'lm' && o.action === 'install')) {
+      oResult.lmMissing = { libs: oLmStep.missing, from: oLmStep.compatFrom || 'Debian 11' };
+      oResult.commandCompat = sCommandFor(oResult.pack.path, { bLmCompat: true });
+    }
   } catch (oError) {
     oResult.error = oError.message;
   }

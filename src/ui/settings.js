@@ -1581,6 +1581,20 @@ function fRenderPinst(o) {
   $('pinst-run').disabled = !bConsent;
   $('pinst-command-row').hidden = !(bCanInstall && bConsent && o.platform === 'linux' && o.command);
   $('pinst-command').textContent = o.command || '';
+  // ЛМ ЧЗ не встал из-за системы — выбор: другой компьютер или библиотеки.
+  const oLm = !bBusy && o.platform === 'linux' ? o.lmMissing : null;
+  $('pinst-lm-choice').hidden = !oLm;
+  if (oLm) {
+    $('pinst-lm-text').textContent = `ЛМ ЧЗ на этой системе не ставится: нет библиотек ${oLm.libs.join(', ')}. Оператор выпускает его только для Ubuntu 22.04 и Debian 11.`;
+    $('pinst-lm-libs').textContent = oLm.libs.join(', ');
+    $('pinst-lm-from').textContent = oLm.from;
+    // Debian 11 снят с поддержки — сказать об этом; Ubuntu 22.04 ещё обновляется.
+    $('pinst-lm-note').textContent = oLm.from === 'Debian 11'
+      ? 'Исправлений для них больше не выпускают — Debian 11 снят с поддержки; на компьютере с Debian 11 были бы те же библиотеки.'
+      : '';
+    $('pinst-lm-command').textContent = o.commandCompat || '';
+    $('pinst-lm-compat').disabled = !bConsent;
+  }
   if (bPinstPicked && !bBusy) {
     bPinstPicked = false;
     if (bLeft && o.pack && !o.pack.error) sWizOpen.add('install');
@@ -1642,11 +1656,11 @@ async function pPinstRun(oButton) {
 }
 
 /** Linux: окно терминала с командой установки; дальше — ход по журналу, как у команды. */
-async function pPinstTerminal(oButton) {
+async function pPinstTerminal(oButton, bLmCompat = false) {
   if (!oPinst?.pack) return;
   fButtonBusy(oButton, true);
   try {
-    const o = await pApi('POST', 'agentPiotInstall', { action: 'terminal', pack: oPinst.pack.path, acceptLicense: $('pinst-consent').checked });
+    const o = await pApi('POST', 'agentPiotInstall', { action: 'terminal', pack: oPinst.pack.path, acceptLicense: $('pinst-consent').checked, lmCompat: bLmCompat });
     oNotify.info(`Открыто окно терминала (${o.terminal}) — введите в нём пароль администратора`);
     // Команда пишет задание и журнал в каталог данных — следим, как за установкой.
     bPinstWasRunning = false;
@@ -2206,6 +2220,8 @@ async function pStart() {
   $('pinst-file').addEventListener('change', (oEvent) => pPinstFile(oEvent.currentTarget));
   $('pinst-copy').addEventListener('click', () => pCopy($('pinst-command')));
   $('pinst-terminal').addEventListener('click', (oEvent) => pPinstTerminal(oEvent.currentTarget));
+  $('pinst-lm-compat').addEventListener('click', (oEvent) => pPinstTerminal(oEvent.currentTarget, true));
+  $('pinst-lm-copy').addEventListener('click', () => pCopy($('pinst-lm-command')));
   $('wiz').addEventListener('click', (oEvent) => {
     const oHead = oEvent.target.closest('.wiz-head');
     if (oHead && !oHead.disabled) fWizardToggle(oHead);

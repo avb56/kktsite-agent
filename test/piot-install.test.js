@@ -360,3 +360,13 @@ test('окно терминала — только с согласием', async
   if (process.platform !== 'linux') return;
   await assert.rejects(inst.pOpenInstallTerminal({ sPack: '/x.zip' }), /Примите условия лицензий/);
 });
+
+test('ЛМ ЧЗ не на своей системе: библиотеки — из репозиториев той, под которую он собран (по выбору, --lm-compat)', () => {
+  assert.deepEqual(inst.aCompatSources('debian11_amd64'), ['deb http://archive.debian.org/debian bullseye main',
+    'deb http://archive.debian.org/debian-security bullseye-security main']);
+  assert.equal(inst.aCompatSources('ubuntu22_arm64')[0], 'deb http://ports.ubuntu.com/ubuntu-ports jammy main universe');
+  assert.equal(inst.aCompatSources('ubuntu22_amd64').length, 3);
+  assert.equal(inst.sCompatSystem('ubuntu22_amd64'), 'Ubuntu 22.04');
+  assert.match(inst.sLinuxCommand({ sNode: '/n', sMain: '/m', sData: '/d', sPack: '/p.zip', bLmCompat: true }),
+    / piot-install --accept-license --lm-compat --data /);
+});

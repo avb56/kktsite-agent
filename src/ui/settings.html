@@ -190,6 +190,28 @@
                 <button type="button" id="pinst-copy">Скопировать</button>
               </div>
             </div>
+            <div id="pinst-lm-choice" hidden>
+              <p class="state error" id="pinst-lm-text"></p>
+              <p>Вручную он тоже не встанет — пакет тот же. Варианты:</p>
+              <ol class="choices">
+                <li><b>Другой компьютер.</b> Поставьте ЛМ ЧЗ на компьютер в этой сети с Ubuntu 22.04, Debian 11 или
+                  Windows (<a href="https://xn--80ajghhoc2aj1c8b.xn--p1ai/local-module/" target="_blank" rel="noopener">страница
+                  оператора</a>) и укажите его адрес в ЕСМ, блок «ЛМ ЧЗ».</li>
+                <li><b>Библиотеки на этот компьютер.</b> Сервер кассы доставит <span id="pinst-lm-libs"></span> из
+                  репозиториев <span id="pinst-lm-from"></span> и поставит ЛМ ЧЗ. <span id="pinst-lm-note"></span>
+                  <div class="actions">
+                    <button type="button" class="primary" id="pinst-lm-compat">Доставить библиотеки и установить ЛМ ЧЗ</button>
+                  </div>
+                  <details>
+                    <summary>Команда для терминала</summary>
+                    <div class="copy-row">
+                      <code id="pinst-lm-command"></code>
+                      <button type="button" id="pinst-lm-copy">Скопировать</button>
+                    </div>
+                  </details>
+                </li>
+              </ol>
+            </div>
             <details id="pinst-log-box" hidden>
               <summary>Журнал установки</summary>
               <pre class="log" id="pinst-log"></pre>
