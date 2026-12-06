@@ -322,7 +322,7 @@ test('план Посцентра: драйвер по отметке верси
   const sDir = join(sTmp, 'fr_drv_ng');
   const oDriver = { version: '1.9.1-111', arch: 'x86_64' };
   const aLog = [];
-  await inst.pInstallPoscenter(sOuter, oDriver, mkdtempSync(join(sTmp, 'w-')), (sLine) => aLog.push(sLine), { sDir });
+  await inst.pInstallPoscenter(sOuter, oDriver, mkdtempSync(join(sTmp, 'w-')), (sLine) => aLog.push(sLine), { sDir, sPlatform: 'linux' });
   assert.match(aLog[0], /^fr_drv_ng_linux_1\.9\.1-111\.zip: SHA-256 [0-9a-f]{64}$/);
   assert.equal(readFileSync(join(sDir, 'libclassic_fr_drv_ng.so'), 'utf8'), 'so');
   assert.equal(readFileSync(join(sDir, 'libs', 'libmp_ts_piot.so'), 'utf8'), 'piot');
@@ -336,7 +336,7 @@ test('план Посцентра: драйвер по отметке верси
     { name: 'fr_drv_ng_kktserver_linux_x86_64_1.9.1-134-g38d6a4e.zip', data: oMakeZip([{ name: 'dist/linux_1.9.1-134/x86_64/libclassic_fr_drv_ng.so', data: 'so134' }]) },
   ]);
   const sDir134 = join(sTmp, 'fr_drv_ng-134');
-  await inst.pInstallPoscenter(sOuter134, { version: '1.9.1-134', arch: 'x86_64' }, mkdtempSync(join(sTmp, 'w-')), () => {}, { sDir: sDir134 });
+  await inst.pInstallPoscenter(sOuter134, { version: '1.9.1-134', arch: 'x86_64' }, mkdtempSync(join(sTmp, 'w-')), () => {}, { sDir: sDir134, sPlatform: 'linux' });
   assert.equal(readFileSync(join(sDir134, 'libclassic_fr_drv_ng.so'), 'utf8'), 'so134');
 });
 
