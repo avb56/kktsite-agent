@@ -533,7 +533,8 @@ async function pLmDownload(sWork, fJobLog, oOpts) {
  */
 export async function pInstallPoscenter(sOuter, oDriver, sWork, fJobLog, { sDir = sPoscenterDir() } = {}) {
   fJobLog(`${basename(sOuter)}: SHA-256 ${await pSha256(sOuter)}`);
-  const rInner = new RegExp(`(^|/)fr_drv_ng_[a-z]+_${oDriver.arch}_[^/]*\\.zip$`, 'i');
+  // Имена: fr_drv_ng_linux_x86_64_… (1.9.1-111), fr_drv_ng_kktserver_linux_x86_64_… (1.9.1-134 для Linux).
+  const rInner = new RegExp(`(^|/)fr_drv_ng_(?:[a-z]+_)+${oDriver.arch}_[^/]*\\.zip$`, 'i');
   const sInnerName = aZipEntries(sOuter).map((o) => o.sName).find((s) => rInner.test(s));
   if (!sInnerName) throw new Error(`в архиве драйвера нет сборки для ${oDriver.arch}`);
   const sUnpack = join(sWork, 'fr_drv_ng');

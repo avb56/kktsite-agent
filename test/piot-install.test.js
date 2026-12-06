@@ -328,6 +328,16 @@ test('план Посцентра: драйвер по отметке верси
   assert.equal(readFileSync(join(sDir, 'libs', 'libmp_ts_piot.so'), 'utf8'), 'piot');
   assert.equal(inst.sPoscenterVersion({ sPlatform: 'linux', sDir }), '1.9.1-111');
   assert.equal(inst.sPoscenterVersion({ sPlatform: 'linux', sDir: join(sTmp, 'нет') }), '');
+
+  // 1.9.1-134 для Linux: вложенные архивы — fr_drv_ng_kktserver_linux_<арх>_…
+  const sOuter134 = sWriteZip('fr_drv_ng_linux_1.9.1-134.zip', [
+    { name: 'fr_drv_ng_java_wrappers_1.9.1-134-g38d6a4e.zip', data: oMakeZip([{ name: 'x', data: 'x' }]) },
+    { name: 'fr_drv_ng_kktserver_linux_i486_1.9.1-134-g38d6a4e.zip', data: oMakeZip([{ name: 'dist/linux_1.9.1-134/i486/libclassic_fr_drv_ng.so', data: 'чужая' }]) },
+    { name: 'fr_drv_ng_kktserver_linux_x86_64_1.9.1-134-g38d6a4e.zip', data: oMakeZip([{ name: 'dist/linux_1.9.1-134/x86_64/libclassic_fr_drv_ng.so', data: 'so134' }]) },
+  ]);
+  const sDir134 = join(sTmp, 'fr_drv_ng-134');
+  await inst.pInstallPoscenter(sOuter134, { version: '1.9.1-134', arch: 'x86_64' }, mkdtempSync(join(sTmp, 'w-')), () => {}, { sDir: sDir134 });
+  assert.equal(readFileSync(join(sDir134, 'libclassic_fr_drv_ng.so'), 'utf8'), 'so134');
 });
 
 test('установка со страницы — только с согласием с условиями лицензий', async () => {
