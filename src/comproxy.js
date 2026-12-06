@@ -282,23 +282,26 @@ export function aWinServiceArgs(sDir, sJvm) {
 export const aBusyComNames = (sOut) => [...new Set((String(sOut).match(/\bCOM\d+\b/gi) || []).map((s) => s.toUpperCase()))];
 
 /**
- * PowerShell: устройства com0com — «статус|ID экземпляра», и отсутствующих
+ * PowerShell: устройства com0com — «статус|код проблемы|ID экземпляра», и отсутствующих
  * (после удаления КОМ-прокси его скриптом драйвера нет, а шина и порты остаются
  * в системе, и setupc их не видит). По ID оборудования: шина root\\com0com,
  * порты com0com\\*.
  */
-export const S_PS_C0C_DEVICES = "Get-PnpDevice | Where-Object { ($_.HardwareID -join ' ') -match 'com0com' } | ForEach-Object { ($_.Status, $_.InstanceId) -join '|' }";
+export const S_PS_C0C_DEVICES = "Get-PnpDevice | Where-Object { ($_.HardwareID -join ' ') -match 'com0com' } | ForEach-Object { ($_.Status, [int]$_.ConfigManagerErrorCode, $_.InstanceId) -join '|' }";
 
 /**
  * Брошенные устройства из вывода S_PS_C0C_DEVICES — всё, кроме работающих
  * (OK): отсутствующие (Unknown) и с ошибкой (Error: код 31 и т. п.). Рабочие
- * пары не трогаем — новая встаёт на свободные номера. Сначала порты, потом шины.
+ * пары и отключённые пользователем (Error с кодом 22) не трогаем — новая
+ * встаёт на свободные номера. Сначала порты, потом шины.
  */
+const N_CM_PROB_DISABLED = '22';
+
 export function aC0cDeviceIds(sOut) {
   const aIds = [];
   for (const sLine of String(sOut).split(/\r?\n/)) {
-    const m = /^\s*(\w+)\|([\w&\\.-]+)\s*$/.exec(sLine);
-    if (m && m[1].toUpperCase() !== 'OK' && !aIds.includes(m[2])) aIds.push(m[2]);
+    const m = /^\s*(\w+)\|(\d*)\|([\w&\\.-]+)\s*$/.exec(sLine);
+    if (m && m[1].toUpperCase() !== 'OK' && m[2] !== N_CM_PROB_DISABLED && !aIds.includes(m[3])) aIds.push(m[3]);
   }
   const bBus = (s) => /^ROOT\\/i.test(s);
   return [...aIds.filter((s) => !bBus(s)), ...aIds.filter(bBus)];

@@ -530,12 +530,13 @@ test('КОМ-прокси на Windows: занятые имена — из вы�
   assert.deepEqual(aFreeComPair(['COM3', ...aBusy]), ['COM12', 'COM13']);
 });
 
-test('КОМ-прокси на Windows: удаляются только брошенные устройства com0com, порты раньше шины', async () => {
+test('КОМ-прокси на Windows: удаляются только брошенные устройства com0com (не рабочие и не отключённые), порты раньше шины', async () => {
   const { aC0cDeviceIds } = await import('../src/comproxy.js');
   const sOut = [
-    'Unknown|ROOT\\CNCPORTS\\0000', 'Unknown|COM0COM\\PORT\\CNCA0', 'Unknown|COM0COM\\PORT\\CNCB0',
-    'Error|ROOT\\CNCPORTS\\0001', 'Error|COM0COM\\PORT\\CNCA1',
-    'OK|ROOT\\CNCPORTS\\0002', 'OK|COM0COM\\PORT\\CNCA2', 'OK|COM0COM\\PORT\\CNCB2',
+    'Unknown|45|ROOT\\CNCPORTS\\0000', 'Unknown|45|COM0COM\\PORT\\CNCA0', 'Unknown|45|COM0COM\\PORT\\CNCB0',
+    'Error|31|ROOT\\CNCPORTS\\0001', 'Error|31|COM0COM\\PORT\\CNCA1',
+    'OK|0|ROOT\\CNCPORTS\\0002', 'OK|0|COM0COM\\PORT\\CNCA2', 'OK|0|COM0COM\\PORT\\CNCB2',
+    'Error|22|ROOT\\CNCPORTS\\0003', 'Error|22|COM0COM\\PORT\\CNCA3',
     '', 'Get-PnpDevice : ошибка',
   ].join('\r\n');
   assert.deepEqual(aC0cDeviceIds(sOut), [
