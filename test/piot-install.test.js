@@ -340,6 +340,46 @@ test('план Посцентра: драйвер по отметке верси
   assert.equal(readFileSync(join(sDir134, 'libclassic_fr_drv_ng.so'), 'utf8'), 'so134');
 });
 
+test('драйвер Посцентра ищется по библиотеке, а не по именам архивов и каталогов', async () => {
+  const fInstall = async (sOuter, oDriver, sPlatform = 'linux') => {
+    const sDir = mkdtempSync(join(sTmp, 'd-'));
+    const aLog = [];
+    await inst.pInstallPoscenter(sOuter, oDriver, mkdtempSync(join(sTmp, 'w-')), (s) => aLog.push(s), { sDir, sPlatform });
+    return { sDir, aLog };
+  };
+  // Новые имена на любой глубине; amd64 = x86_64, «x86_64» — не 32 бита.
+  const sDeep = sWriteZip('kktsrv-2.0.zip', [{ name: 'pack/drv-all-2.0.zip', data: oMakeZip([
+    { name: 'build_i686_2.0.zip', data: oMakeZip([{ name: 'out/libclassic_fr_drv_ng.so', data: 'x86' }]) },
+    { name: 'build_amd64_2.0.zip', data: oMakeZip([
+      { name: 'out/libclassic_fr_drv_ng.so', data: 'x64' }, { name: 'out/libs/libmp_ts_piot.so', data: 'piot' }, { name: 'readme.md', data: 'мимо' },
+    ]) },
+  ]) }]);
+  const o1 = await fInstall(sDeep, { version: '2.0', arch: 'x86_64' });
+  assert.equal(readFileSync(join(o1.sDir, 'libclassic_fr_drv_ng.so'), 'utf8'), 'x64');
+  assert.equal(readFileSync(join(o1.sDir, 'libs', 'libmp_ts_piot.so'), 'utf8'), 'piot');
+  assert.equal(existsSync(join(o1.sDir, 'readme.md')), false);
+  const o2 = await fInstall(sDeep, { version: '2.0', arch: 'i486' });
+  assert.equal(readFileSync(join(o2.sDir, 'libclassic_fr_drv_ng.so'), 'utf8'), 'x86');
+  // Библиотека прямо во внешнем архиве, архитектура не названа — годится.
+  const sFlat = sWriteZip('flat.zip', [{ name: 'Drv/Bin/classic_fr_drv_ng.dll', data: 'dll' }, { name: 'Drv/Bin/mp_ts_piot.dll', data: 'm' }]);
+  const o3 = await fInstall(sFlat, { version: '', arch: 'x86_64' }, 'win32');
+  assert.equal(readFileSync(join(o3.sDir, 'mp_ts_piot.dll'), 'utf8'), 'm');
+  // Только чужая архитектура — понятная ошибка.
+  const sArm = sWriteZip('arm.zip', [{ name: 'x/aarch64_le/libclassic_fr_drv_ng.so', data: 'arm' }]);
+  await assert.rejects(fInstall(sArm, { version: '1', arch: 'x86_64' }), /нет libclassic_fr_drv_ng\.so для x86_64/);
+});
+
+test('архив драйвера Посцентра в пакете ЕСП — по смыслу имени, не по маске', () => {
+  assert.deepEqual(pack.oFindFrDrv(['МВсККТ/Poscenter_DrvKKT_5.21_x64.exe', 'МВсККТ/fr_drv_ng_windows_1.9.1-134.zip'], 'windows'),
+    { name: 'МВсККТ/fr_drv_ng_windows_1.9.1-134.zip', version: '1.9.1-134' });
+  assert.deepEqual(pack.oFindFrDrv(['МВсККТ/FR-DRV-NG_2.0.5-7.zip'], 'linux'), { name: 'МВсККТ/FR-DRV-NG_2.0.5-7.zip', version: '2.0.5-7' });
+  assert.equal(pack.oFindFrDrv(['МВсККТ/fr_drv_ng_windows_1.9.1-134.zip'], 'linux'), null);
+  assert.deepEqual(pack.aArchKeys('fr_drv_ng_kktserver_linux_x86_64_1.9.1'), ['x64']);
+  assert.deepEqual(pack.aArchKeys('dist/win/i386/dynamic'), ['ia32']);
+  assert.deepEqual(pack.aArchKeys('aarch64_le'), ['arm64']);
+  assert.equal(pack.sArchKey('i486'), 'ia32');
+});
+
 test('установка со страницы — только с согласием с условиями лицензий', async () => {
   await assert.rejects(inst.pStartJob({ sPack: '/x.zip' }), /Примите условия лицензий/);
 });

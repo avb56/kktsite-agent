@@ -21,7 +21,8 @@
 //   Windows, POScenter  …, МВсККТ/fr_drv_ng_windows_<в>.zip,
 //                   МВсККТ/Poscenter_DrvKKT_<в>_x{32,64}_piot-signed.exe
 // Драйвер Посцентра — кроссплатформенный fr_drv_ng: внутри архивы под
-// архитектуры (fr_drv_ng_<ос>_<арх>_<в>.zip → dist/<ос>_<в>/<арх>/…) —
+// архитектуры (fr_drv_ng_<ос>_<арх>_<в>.zip → dist/<ос>_<в>/<арх>/…; имена
+// меняются — ищем по содержимому, oFindFrDrv и pInstallPoscenter) —
 // библиотека и модуль ТС ПИоТ (libmp_ts_piot.so / mp_ts_piot.dll), который
 // работает в процессе, загрузившем драйвер, то есть в агенте. Классический
 // «Драйвер ККТ» (Poscenter_DrvKKT, COM — для 1С и т. п.) агенту не нужен.
@@ -42,6 +43,30 @@ const A_AUTO_VENDORS = ['atol', 'poscenter', 'viki'];
 export const sFrDrvArch = (sOs, sArch = process.arch) => (sOs === 'windows'
   ? { x64: 'x86_64', ia32: 'i386' }[sArch]
   : { x64: 'x86_64', ia32: 'i486', arm64: 'aarch64_le' }[sArch]) || '';
+
+// Архитектура в имени файла или пути — любым из принятых написаний: имена
+// архивов Посцентр меняет от версии к версии (1.9.1-111: fr_drv_ng_linux_x86_64_…,
+// 1.9.1-134: fr_drv_ng_kktserver_linux_x86_64_…), поэтому ищем не по маске имени.
+// «x86» перед «_64» — не 32 бита.
+const O_ARCH_RE = {
+  x64: /(?<![a-z0-9])(?:x86[_-]?64|amd64|x64|win64)(?![a-z0-9])/i,
+  ia32: /(?<![a-z0-9])(?:i[3-6]86|x86(?![_-]?64)|ia32|win32)(?![a-z0-9])/i,
+  arm64: /(?<![a-z0-9])(?:aarch64(?:[_-]le)?|arm64)(?![a-z0-9])/i,
+};
+/** Архитектуры, названные в строке: ['x64'], ['ia32'], … */
+export const aArchKeys = (s) => Object.keys(O_ARCH_RE).filter((sKey) => O_ARCH_RE[sKey].test(String(s)));
+/** Ключ архитектуры процесса: 'x64' | 'ia32' | 'arm64' | ''. */
+export const sArchKey = (sArch = process.arch) => (sArch in O_ARCH_RE ? sArch : aArchKeys(sArch)[0] || '');
+
+/** Архив драйвера Посцентра в пакете ЕСП: любой .zip про fr_drv / kktserver / poscenter, не для чужой ОС; лучше — с нашей ОС в имени. */
+export function oFindFrDrv(aFiles, sOs) {
+  const rOther = sOs === 'windows' ? /linux|ubuntu|debian/i : /windows|(?<![a-z])win(?:32|64)?(?![a-z])/i;
+  const rOurs = sOs === 'windows' ? /windows|(?<![a-z])win(?:32|64)?(?![a-z])/i : /linux/i;
+  const aZips = aFiles.filter((s) => /\.zip$/i.test(s) && /fr[_-]?drv|kkt[_-]?server|poscenter/i.test(posix.basename(s)) && !rOther.test(posix.basename(s)));
+  const sName = aZips.find((s) => rOurs.test(posix.basename(s))) || aZips[0];
+  if (!sName) return null;
+  return { name: sName, version: (/(\d+\.\d+\.\d+(?:[-.]\d+)?)/.exec(posix.basename(sName)) || [])[1] || '' };
+}
 
 /**
  * Куда агент ставит драйвер Посцентра: Linux — /opt/fr_drv_ng; Windows —
@@ -141,7 +166,7 @@ export function oDescribePack(aNames, sFileName = '', { sPlatform = process.plat
   }
   // Посцентр: fr_drv_ng своей ОС; внутри — архив под архитектуру агента.
   if (oResult.vendor === 'poscenter' && sOs) {
-    oResult.driver = fFind(new RegExp(`(?:^|/)fr_drv_ng_${sOs}_([\\d.]+-\\d+)\\.zip$`, 'i'));
+    oResult.driver = oFindFrDrv(aFiles, sOs);
     const sInner = sFrDrvArch(sOs, sArch);
     if (oResult.driver && sInner) oResult.driver.arch = sInner;
     else oResult.driver = null;

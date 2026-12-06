@@ -37,7 +37,7 @@ import { basename, dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline, rmSync } from './fsx.js';
 import { pHttpFetch } from './http-fetch.js';
-import { aFindPacks, nCompareDotted, oReadPack, S_PACK_RE, sDebArch, sPoscenterDir } from './piot-pack.js';
+import { aArchKeys, aFindPacks, nCompareDotted, oReadPack, S_PACK_RE, sArchKey, sDebArch, sPoscenterDir } from './piot-pack.js';
 import { fWriteJson, sDataDir, vReadJson } from './store.js';
 import { aZipEntries, pExtractZip } from './unzip.js';
 import { aScriptPayload, aWriteEntries } from './untar.js';
@@ -525,37 +525,60 @@ async function pLmDownload(sWork, fJobLog, oOpts) {
 }
 
 /**
- * Драйвер Посцентра: внешний архив fr_drv_ng_<ос>_<в>.zip (SHA-256 — в
- * журнал) → вложенный под архитектуру → dist/<сборка>/<арх>/… в
- * sDir. Windows: из dynamic/ — прямо в sDir (там агент ищет
- * classic_fr_drv_ng.dll). Файлы — через временное имя и переименование:
- * агент на Linux может держать старую библиотеку открытой.
+ * Драйвер Посцентра: каталог с его библиотекой (libclassic_fr_drv_ng.so /
+ * classic_fr_drv_ng.dll) — целиком в sDir. Имена архивов и каталогов
+ * Посцентр меняет от версии к версии, поэтому ищем саму библиотеку: во внешнем
+ * архиве или во вложенных (на любой глубине); из нескольких — с архитектурой
+ * агента в пути (x86_64/amd64/x64, i386…i686/x86, aarch64/arm64), а путь без
+ * архитектуры годится, только если других нет. SHA-256 внешнего архива — в
+ * журнал. Файлы — через временное имя и переименование: агент на Linux может
+ * держать старую библиотеку открытой.
  */
-export async function pInstallPoscenter(sOuter, oDriver, sWork, fJobLog, { sDir = sPoscenterDir() } = {}) {
+export async function pInstallPoscenter(sOuter, oDriver, sWork, fJobLog, { sDir = sPoscenterDir(), sPlatform = process.platform } = {}) {
   fJobLog(`${basename(sOuter)}: SHA-256 ${await pSha256(sOuter)}`);
-  // Имена: fr_drv_ng_linux_x86_64_… (1.9.1-111), fr_drv_ng_kktserver_linux_x86_64_… (1.9.1-134 для Linux).
-  const rInner = new RegExp(`(^|/)fr_drv_ng_(?:[a-z]+_)+${oDriver.arch}_[^/]*\\.zip$`, 'i');
-  const sInnerName = aZipEntries(sOuter).map((o) => o.sName).find((s) => rInner.test(s));
-  if (!sInnerName) throw new Error(`в архиве драйвера нет сборки для ${oDriver.arch}`);
-  const sUnpack = join(sWork, 'fr_drv_ng');
-  await pExtractZip(sOuter, sUnpack, (s) => s === sInnerName);
-  const sInner = join(sUnpack, ...sInnerName.split('/'));
-  const rFile = new RegExp(`^dist/[^/]+/${oDriver.arch}/(.+[^/])$`);
-  const aFiles = aZipEntries(sInner).map((o) => o.sName).filter((s) => rFile.test(s));
-  if (!aFiles.length) throw new Error(`в архиве ${basename(sInnerName)} нет файлов драйвера`);
+  const sLib = sPlatform === 'win32' ? 'classic_fr_drv_ng.dll' : 'libclassic_fr_drv_ng.so';
+  const sKey = sArchKey(oDriver.arch || process.arch);
+  // Путь (или имя вложенного архива) подходит: наша архитектура, или никакой.
+  const nFit = (s) => { const a = aArchKeys(s); return a.includes(sKey) ? 2 : a.length ? 0 : 1; };
+  let nSeq = 0;
+  const pFind = async (sZip, nDepth) => {
+    const aNames = aZipEntries(sZip).map((o) => o.sName);
+    const aLibs = aNames.filter((s) => posix.basename(s).toLowerCase() === sLib && nFit(s))
+      .sort((a, b) => nFit(b) - nFit(a));
+    if (aLibs.length) return { sZip, aNames, sLibPath: aLibs[0], nScore: nFit(aLibs[0]) };
+    if (nDepth >= 3) return null;
+    const aInner = aNames.filter((s) => /\.zip$/i.test(s) && nFit(s)).sort((a, b) => nFit(b) - nFit(a));
+    let oBest = null;
+    for (const sInnerName of aInner) {
+      const sUnpack = join(sWork, `fr_drv_ng-${++nSeq}`);
+      await pExtractZip(sZip, sUnpack, (s) => s === sInnerName);
+      const oFound = await pFind(join(sUnpack, ...sInnerName.split('/')), nDepth + 1);
+      if (oFound) {
+        const nScore = Math.max(oFound.nScore, nFit(sInnerName));
+        if (!oBest || nScore > oBest.nScore) oBest = { ...oFound, nScore };
+        if (nScore === 2) break;
+      }
+    }
+    return oBest;
+  };
+  const oFound = await pFind(sOuter, 0);
+  if (!oFound) throw new Error(`в архиве драйвера нет ${sLib} для ${oDriver.arch || process.arch}`);
+  const sRoot = posix.dirname(oFound.sLibPath);
+  const sPrefix = sRoot === '.' ? '' : `${sRoot}/`;
+  const aFiles = oFound.aNames.filter((s) => s.startsWith(sPrefix) && !s.endsWith('/'));
   const sFiles = join(sWork, 'fr_drv_ng_files');
-  await pExtractZip(sInner, sFiles, (s) => aFiles.includes(s));
+  await pExtractZip(oFound.sZip, sFiles, (s) => aFiles.includes(s));
   mkdirSync(sDir, { recursive: true });
   for (const sName of aFiles) {
-    const sRel = rFile.exec(sName)[1].replace(/^dynamic\//, '');
+    const sRel = sName.slice(sPrefix.length);
     const sTo = join(sDir, ...sRel.split('/'));
     mkdirSync(dirname(sTo), { recursive: true });
     copyFileSync(join(sFiles, ...sName.split('/')), `${sTo}.new`);
-    if (process.platform !== 'win32') chmodSync(`${sTo}.new`, /\.(h|i|html|py|lib)$/.test(sRel) ? 0o644 : 0o755);
+    if (sPlatform !== 'win32') chmodSync(`${sTo}.new`, /\.(h|i|html|py|lib|md|ini|service)$/.test(sRel) ? 0o644 : 0o755);
     renameSync(`${sTo}.new`, sTo);
   }
-  writeFileSync(join(sDir, S_POSCENTER_VERSION), `${oDriver.version}\n`);
-  fJobLog(`Драйвер Посцентра ${oDriver.version}: ${aFiles.length} файлов в ${sDir}`);
+  writeFileSync(join(sDir, S_POSCENTER_VERSION), `${oDriver.version || '?'}\n`);
+  fJobLog(`Драйвер Посцентра ${oDriver.version || '(версия не указана)'}: ${aFiles.length} файлов из ${sRoot === '.' ? 'корня архива' : sRoot} в ${sDir}`);
 }
 
 /** Пакеты deb из .run ЕСМ для Вики (tar.gz после __ARCHIVE_BELOW__) — в sWork/run. */
