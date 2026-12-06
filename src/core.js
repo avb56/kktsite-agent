@@ -422,6 +422,78 @@ function pTcpSocket(sHost, nPort) {
   });
 }
 
+// ——— Windows: сеть ККТ в RNDIS ———
+//
+// ККТ — 192.168.137.111, шлюз — 192.168.137.1: адрес, который Windows даёт
+// сетевой карте при «Общем доступе к подключению к Интернету» (ICS). Так ККТ
+// настраивают по руководству Посцентра, и через этот доступ она сама ходит в ОФД.
+// Поэтому включаем общий доступ основного подключения (с маршрутом по
+// умолчанию) для карты ККТ — и когда у неё уже стоит статический адрес (его
+// ставили прежние версии сервера кассы): без интернета ККТ не отправит чеки в
+// ОФД. Общий доступ уже отдан другой карте, основного подключения нет или ICS не
+// включился — адрес из сети ККТ, если он есть, не трогаем (её настроили для
+// утилиты или драйвера производителя), иначе — статический адрес шлюза: драйвер
+// с ККТ свяжется, но ККТ без интернета. Скрипт — WMI и HNetCfg: есть и в
+// PowerShell 2.0 Windows 7. Имена — base64 от UTF-8 (имя подключения бывает русским).
+const sRndisIcsScript = (sAdapter) => [
+  "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'",
+  'function B($s) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$s)) }',
+  `$a = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(sAdapter, 'utf8').toString('base64')}'))`,
+  '$pubName = $null',
+  `foreach ($r in @(Get-WmiObject Win32_IP4RouteTable -Filter "Destination='0.0.0.0'" | Sort-Object Metric1)) {`,
+  "  $n = (Get-WmiObject Win32_NetworkAdapter -Filter ('InterfaceIndex=' + $r.InterfaceIndex)).NetConnectionID",
+  '  if ($n -and $n -ne $a) { $pubName = $n; break } }',
+  "if (-not $pubName) { 'nopublic'; exit 0 }",
+  '$m = New-Object -ComObject HNetCfg.HNetShare',
+  '$pub = $null; $priv = $null',
+  'foreach ($c in @($m.EnumEveryConnection)) {',
+  '  $p = $m.NetConnectionProps.Invoke($c); $g = $m.INetSharingConfigurationForINetConnection.Invoke($c)',
+  '  if ($p.Name -eq $pubName) { $pub = $g } elseif ($p.Name -eq $a) { $priv = $g }',
+  "  elseif ($g.SharingEnabled) { 'busy|' + (B $p.Name); exit 0 } }",
+  "if (-not $pub -or -not $priv) { 'noconn'; exit 0 }",
+  "$w = 'have'",
+  "if (-not ($pub.SharingEnabled -and $pub.SharingConnectionType -eq 0)) { if ($pub.SharingEnabled) { $pub.DisableSharing() }; $pub.EnableSharing(0); $w = 'ics' }",
+  "if (-not ($priv.SharingEnabled -and $priv.SharingConnectionType -eq 1)) { if ($priv.SharingEnabled) { $priv.DisableSharing() }; $priv.EnableSharing(1); $w = 'ics' }",
+  "$w + '|' + (B $pubName)",
+  'exit 0',
+].join('\r\n');
+
+async function bRndisNetReady(sAdapter) {
+  // Адреса — цифрами из вывода netsh: от языка Windows не зависят.
+  const sShow = await pExec('netsh', ['interface', 'ipv4', 'show', 'addresses', `name=${sAdapter}`]).catch(() => '');
+  return (sShow.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g) || []).some((sIp) => sIp.startsWith('192.168.137.') && sIp !== A_RNDIS_KKT);
+}
+
+const sRndisIcsTried = new Set(); // карты, для которых общий доступ уже включали в этом запуске
+
+/** Windows: сетевой карте ККТ (RNDIS) — общий доступ к интернету основного подключения, иначе адрес шлюза ККТ статически. */
+async function pPrepareRndisNet(sAdapter) {
+  if (!sRndisIcsTried.has(sAdapter)) {
+    sRndisIcsTried.add(sAdapter);
+    let sOut = '';
+    try {
+      sOut = (await pExec('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+        Buffer.from(sRndisIcsScript(sAdapter), 'utf16le').toString('base64')], 60e3)).trim();
+    } catch (oError) {
+      fLog(`RNDIS: общий доступ к интернету для «${sAdapter}» не включился — ${oError.message}`, 'warn');
+    }
+    const [sWhat, sName] = (sOut.split(/\r?\n/).find((s) => /^(ics|have|busy|nopublic|noconn)\b/.test(s)) || '').split('|');
+    if (sWhat === 'ics') {
+      fLog(`RNDIS: включён общий доступ к интернету подключения «${sFromB64(sName)}» для сетевой карты ККТ «${sAdapter}»`);
+      // Адрес 192.168.137.1 Windows ставит карте не сразу.
+      for (let n = 0; n < 20 && !await bRndisNetReady(sAdapter); n++) await pSleep(1000);
+    } else if (sWhat === 'busy') {
+      fLog(`RNDIS: общий доступ к интернету уже отдан подключению «${sFromB64(sName)}» — его не трогаю; ККТ на «${sAdapter}» без интернета`, 'warn');
+    } else if (sWhat && sWhat !== 'have') {
+      fLog(`RNDIS: нет подключения к интернету для общего доступа (${sWhat}) — ККТ на «${sAdapter}» без интернета`, 'warn');
+    }
+  }
+  if (await bRndisNetReady(sAdapter)) return;
+  fLog(`RNDIS: у «${sAdapter}» нет адреса из сети ККТ — ставлю ${A_RNDIS_HOST}`, 'warn');
+  await pExec('netsh', ['interface', 'ipv4', 'set', 'address', `name=${sAdapter}`, 'static', A_RNDIS_HOST, '255.255.255.0'])
+    .catch((oError) => fLog(`RNDIS: netsh — ${oError.message}`, 'warn'));
+}
+
 // ——— Открыть Штрих по каналу: RNDIS или COM-порт (VCOM / PPP) ———
 
 /** Порт kkt-core к ККТ в режиме RNDIS. oFound — из pFindRndis. */
@@ -433,18 +505,7 @@ async function pOpenRndisPort(oFound) {
     try { fDetachKernel(); } catch (oError) { fLog(`RNDIS: драйвер ядра — ${oError.message}`, 'warn'); }
     return KKT.pInitPort(oFound.oDev);
   }
-  // Windows: сетевая карта ОС. Адрес из сети ККТ у неё уже есть (её настроили
-  // для утилиты или драйвера производителя) — не трогаем: смена адреса оборвала
-  // бы их связь с ККТ. Нет — ставим адрес шлюза ККТ. Адреса — цифрами из вывода
-  // netsh: от языка Windows не зависят.
-  if (oFound.sAdapter) {
-    const sShow = await pExec('netsh', ['interface', 'ipv4', 'show', 'addresses', `name=${oFound.sAdapter}`]).catch(() => '');
-    const aHave = sShow.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g) || [];
-    if (!aHave.some((sIp) => sIp.startsWith('192.168.137.') && sIp !== A_RNDIS_KKT)) {
-      await pExec('netsh', ['interface', 'ipv4', 'set', 'address', `name=${oFound.sAdapter}`, 'static', A_RNDIS_HOST, '255.255.255.0'])
-        .catch((oError) => fLog(`RNDIS: netsh — ${oError.message}`, 'warn'));
-    }
-  }
+  if (oFound.sAdapter) await pPrepareRndisNet(oFound.sAdapter);
   // Только что закрытое соединение ККТ отпускает не сразу: новое она принимает,
   // но порт команд не открывает (стенд, 21.11.2026) — пауза, как у PPP, и повтор.
   await pSleep(Math.max(0, (mPppClosedAt.get(S_RNDIS_TCP) ?? 0) + N_PPP_REOPEN_MS - Date.now()));
@@ -481,6 +542,11 @@ const S_RNDIS_TCP = 'tcp:rndis';
 async function pOpenDriverPort(sUri, oConn = {}) {
   const { KKT } = oCore();
   const nPassword = Number(oConn.userPassword) || 30;
+  // Windows, ККТ в RNDIS: драйверу нужна сеть ККТ на её сетевой карте.
+  if (process.platform === 'win32' && /^tcp:\/\/192\.168\.137\.111\b/i.test(sUri || '')) {
+    const sAdapter = (await pFindRndisWindows()).find((o) => o.sAdapter)?.sAdapter;
+    if (sAdapter) await pPrepareRndisNet(sAdapter);
+  }
   const oOpen = await pOpenDriver(sUri, nPassword);
   const oSocket = oDriverSocket(oOpen.oDrv, nPassword, fLog);
   const oPort = await KKT.pInitPort({ oSocket, sType: 'shtrih' }).catch((oError) => ({ oError }));

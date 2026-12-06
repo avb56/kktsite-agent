@@ -940,7 +940,7 @@ async function pRunKktChange(sMethod, oBody, sDone, sDoing, nExpect) {
 
 async function fOpenDeviceDialog(oDevice, sOnlyVendor = '') {
   oEditing = oDevice;
-  // Из мастера ТС ПИоТ — только АТОЛ: найденный Штрих выбор не перебивает.
+  // Из мастера ТС ПИоТ — его производитель: найденная ККТ другого выбор не перебивает.
   bChannelTouched = Boolean(oDevice || sOnlyVendor);
   sDeactivatedId = '';
   const oForm = $('device-form');
@@ -951,6 +951,12 @@ async function fOpenDeviceDialog(oDevice, sOnlyVendor = '') {
     oBase.connectionSettings.baudRate = 115200;
     oBase.connectionSettings.com = '';
     if (sOnlyVendor === 'atol' && typeof oBase.connectionSettings.model !== 'number') oBase.connectionSettings.model = 500;
+    // Из мастера — производитель мастера и канал, который видит ЕСМ: Штрих-М — драйвер Посцентра, Вики — порт КОМ-прокси.
+    if (sOnlyVendor === 'shtrih') {
+      Object.assign(oBase.connectionSettings, { model: 'shtrih', port: 'driver', driverUri: aWizardFound('shtrih')[0]?.conn.driverUri || S_DRIVER_URI_NET });
+    } else if (sOnlyVendor === 'viki') {
+      Object.assign(oBase.connectionSettings, { model: 'viki', port: 'com', com: oEsm?.comproxy?.kktPort || '', baudRate: 57600 });
+    }
   }
   const oConn = oBase.connectionSettings;
   const sVendor = sVendorOf(oConn.model);
@@ -1407,7 +1413,7 @@ function fRenderEsm(oState) {
     bError = true;
   } else if (!oState.kkt) {
     sState = oState.deviceSerial
-      ? `ЕСМ ${oState.version} не видит эту ККТ (видит: ${oState.kkts.join(', ') || 'ни одной'}). Проверьте, что драйвер ККТ установлен из дистрибутива ЕСМ и его служба запущена.`
+      ? `ЕСМ ${oState.version} не видит эту ККТ${oState.kkts.length ? ` (видит: ${oState.kkts.join(', ')})` : ''}. Только что подключённую ККТ ЕСМ находит до минуты — состояние обновится само. Дольше — проверьте, что драйвер ККТ установлен из дистрибутива ЕСМ и его служба запущена.`
       : `ЕСМ ${oState.version} установлен, ККТ не подключена — шаг «${oKktVendor(sWizVendor())?.kkt || 'ККТ'}».`;
     bError = true;
   } else {
@@ -1462,8 +1468,12 @@ function fRenderEsm(oState) {
   // ЕСМ регистрируется в ГИС МТ, ЛМ ЧЗ настраивается и грузит базы — это
   // минуты и дольше: пока вкладка открыта, перечитываем сами.
   clearTimeout(nEsmTimer);
-  const bWaiting = oState.instance?.registered && (oState.status?.esm?.ok === false
-    || ['initialization', 'not_configured'].includes(oState.lmState?.status));
+  // И пока ЕСМ не видит подключённую ККТ: после запуска драйвера ЕСМ находит её
+  // не сразу — его связь с портом драйвера (4042) повторяется с паузой (Windows,
+  // Ритейл через драйвер Посцентра: до минуты, 06.12.2026).
+  const bWaiting = (oState.instance?.registered && (oState.status?.esm?.ok === false
+    || ['initialization', 'not_configured'].includes(oState.lmState?.status)))
+    || (oState.available && !oState.kkt && Boolean(oState.deviceSerial));
   const fTick = () => {
     if (!document.hidden && location.hash === '#piot') pLoadEsm();
     else nEsmTimer = setTimeout(fTick, 15000);
@@ -2309,7 +2319,7 @@ async function pStart() {
   $('pinst-consent').addEventListener('change', () => oPinst && fRenderPinst(oPinst));
   $('pinst-license-show').addEventListener('click', (oEvent) => { oEvent.preventDefault(); pShowLicense(); });
   $('device-form').elements.vendor.replaceChildren(...A_KKT_VENDORS.map((o) => new Option(o.name, o.id)));
-  $('wiz-kkt-other').addEventListener('click', () => fOpenDeviceDialog(null, 'atol').catch((oError) => oNotify.error(oError.message)));
+  $('wiz-kkt-other').addEventListener('click', () => fOpenDeviceDialog(null, sWizVendor()).catch((oError) => oNotify.error(oError.message)));
   $('notify').addEventListener('mouseenter', fNotifyPause);
   $('notify').addEventListener('mouseleave', () => { if (aNotifyQueue.length) fNotifyResume(); });
   $('restart-button').addEventListener('click', (oEvent) => pRestart(oEvent.currentTarget));

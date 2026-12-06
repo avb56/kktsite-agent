@@ -419,7 +419,15 @@ async function pRunWindowsLm(sMsi, fJobLog) {
   const sMsiLog = join(sDataDir(), 'regime-msi.log');
   const aArgs = ['/i', sMsi, '/qn', '/norestart', '/l*v', sMsiLog, `ADMINUSER=${S_LM_USER}`, `ADMINPASSWORD=${S_LM_PASSWORD}`, `SERVICEURL=${S_LM_URL}`];
   fJobLog(`ЛМ ЧЗ: msiexec /i ${basename(sMsi)} /qn ADMINUSER=${S_LM_USER} ADMINPASSWORD=… SERVICEURL=${S_LM_URL}`);
-  const { nCode } = await pRun('msiexec', aArgs);
+  let { nCode } = await pRun('msiexec', aArgs);
+  // 1618 — идёт другая установка Windows Installer (обновление Windows, чужой
+  // установщик): ждём её до 5 минут.
+  for (let nLeft = 20; nCode === 1618 && nLeft > 0; nLeft--) {
+    if (nLeft === 20) fJobLog('ЛМ ЧЗ: Windows Installer занят другой установкой — жду до 5 минут');
+    await new Promise((f) => setTimeout(f, 15e3));
+    ({ nCode } = await pRun('msiexec', aArgs));
+  }
+  if (nCode === 1618) throw new Error('ЛМ ЧЗ: Windows Installer занят другой установкой больше 5 минут (msiexec: код 1618) — дождитесь её конца или перезагрузите компьютер и повторите установку');
   if (nCode === 3010) fJobLog('ЛМ ЧЗ установлен; Windows просит перезагрузку — перезагрузите компьютер в удобное время');
   else if (nCode === 1638) fJobLog('ЛМ ЧЗ: уже установлена другая версия — оставляю её');
   else if (nCode !== 0) {
