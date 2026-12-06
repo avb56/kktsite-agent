@@ -44,7 +44,7 @@ import { aScriptPayload, aWriteEntries } from './untar.js';
 import {
   S_LINUX_DKKT, S_LINUX_KKT_END, S_LINUX_PROXY_END, S_PAGE as S_COMPROXY_PAGE, S_UNIT, S_UNIT_PORTS, S_VERSION_FILE as S_COMPROXY_VERSION,
   aVikiSerialById, oLinuxUnits, oPickComproxy, sComproxyDir, sComproxyIni, sKnownVersion, sLinuxInstaller, vComproxyVersion,
-  O_WIN_FILES, S_WIN_SERVICE, aBusyComNames, aC0cPairNumbers, aFreeComPair, aWinServiceArgs, oParseIni,
+  O_WIN_FILES, S_PS_C0C_DEVICES, S_WIN_SERVICE, aBusyComNames, aC0cDeviceIds, aC0cPairNumbers, aFreeComPair, aWinServiceArgs, oParseIni,
 } from './comproxy.js';
 import { pDownload, pFetchText } from './update.js';
 import { oInstallLayout } from './layout.js';
@@ -637,6 +637,29 @@ function fCopyDkktWindows(fJobLog, { oEnv = process.env } = {}) {
   fJobLog(`DkktAgent.jar → ${sDir}`);
 }
 
+/**
+ * Устройства com0com, оставшиеся от прежнего КОМ-прокси, — удалить до установки:
+ * его uninstall убирает драйвер, а шина и порты остаются в системе (setupc их
+ * уже не видит), и новая пара не запускается — «Код 31: объект с указанным
+ * именем уже существует». pnputil /remove-device — Windows 10 2004 и новее;
+ * на старых — предупреждение в журнал.
+ */
+async function pRemoveC0cDevices(oStep, fJobLog) {
+  let aIds = [];
+  try {
+    const { sOut } = await pRun('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', S_PS_C0C_DEVICES], { nTimeoutMs: 60e3 });
+    aIds = aC0cDeviceIds(sOut);
+  } catch (oError) {
+    fJobLog(`${oStep.title}: старые устройства com0com не проверены — ${oError.message}`, 'warn');
+    return;
+  }
+  for (const sId of aIds) {
+    const { nCode, sOut } = await pRun('pnputil.exe', ['/remove-device', sId], { nTimeoutMs: 60e3 }).catch((oError) => ({ nCode: -1, sOut: oError.message }));
+    fJobLog(nCode === 0 ? `${oStep.title}: удалено старое устройство com0com ${sId}`
+      : `${oStep.title}: старое устройство com0com ${sId} не удалено (pnputil: код ${nCode}) ${aLogLines(sOut, 1).join(' ')}`.trim(), nCode === 0 ? 'info' : 'warn');
+  }
+}
+
 /** Порт Вики на Windows: из задания или единственная Вики по USB (VID:PID, core.js). */
 async function pVikiComWindows(sGiven) {
   if (sGiven) return sGiven;
@@ -689,6 +712,7 @@ async function pInstallComproxyWindows(oJob, oStep, sWork, fJobLog) {
   const sC0c = join(sDir, 'c0c');
   let [sVirtual, sVirtualOut] = [oOld.virtual_port, oOld.virtual_port_out];
   if (!sVirtual || !sVirtualOut || !existsSync(join(sC0c, 'setupc.exe'))) {
+    await pRemoveC0cDevices(oStep, fJobLog);
     const sSetup = join(sFrom, bWindows64() ? 'c0c64' : 'c0c32', 'setup.exe');
     fJobLog(`${oStep.title}: com0com (драйвер виртуальных COM-портов) — ${basename(dirname(sSetup))}\\setup.exe /S`);
     const { nCode } = await pRun(sSetup, ['/S', `/D=${sC0c}`]);

@@ -290,3 +290,17 @@ export function aC0cPairNumbers(sOut) {
 
 /** Имена COM-портов из вывода «setupc busynames COM*» (ComDB и устройства). */
 export const aBusyComNames = (sOut) => [...new Set((String(sOut).match(/\bCOM\d+\b/gi) || []).map((s) => s.toUpperCase()))];
+
+/**
+ * PowerShell: экземпляры устройств com0com — и отсутствующих (после удаления
+ * КОМ-прокси его скриптом драйвера нет, а шина и порты остаются в системе, и
+ * setupc их не видит). По ID оборудования: шина root\\com0com, порты com0com\\*.
+ */
+export const S_PS_C0C_DEVICES = "Get-PnpDevice | Where-Object { ($_.HardwareID -join ' ') -match 'com0com' } | ForEach-Object { $_.InstanceId }";
+
+/** ID экземпляров из вывода S_PS_C0C_DEVICES: сначала порты, потом шины. */
+export function aC0cDeviceIds(sOut) {
+  const aIds = [...new Set(String(sOut).split(/\r?\n/).map((s) => s.trim()).filter((s) => /^[\w&\\.-]+$/.test(s)))];
+  const bBus = (s) => /^ROOT\\/i.test(s);
+  return [...aIds.filter((s) => !bBus(s)), ...aIds.filter(bBus)];
+}

@@ -532,3 +532,10 @@ test('КОМ-прокси на Windows: старые пары com0com и зан�
   assert.deepEqual(aBusy, ['COM1', 'COM10', 'COM11']);
   assert.deepEqual(aFreeComPair(['COM3', ...aBusy]), ['COM12', 'COM13']);
 });
+
+test('КОМ-прокси на Windows: старые устройства com0com — порты раньше шины', async () => {
+  const { aC0cDeviceIds } = await import('../src/comproxy.js');
+  const sOut = 'ROOT\\CNCPORTS\\0000\r\nCOM0COM\\PORT\\CNCA0\r\nCOM0COM\\PORT\\CNCB0\r\n\r\nCOM0COM\\PORT\\CNCA0\r\nGet-PnpDevice : ошибка\r\n';
+  assert.deepEqual(aC0cDeviceIds(sOut), ['COM0COM\\PORT\\CNCA0', 'COM0COM\\PORT\\CNCB0', 'ROOT\\CNCPORTS\\0000']);
+  assert.deepEqual(aC0cDeviceIds(''), []);
+});
