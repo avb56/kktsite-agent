@@ -926,8 +926,24 @@ export async function pRunJob(oJob, { fLog = () => {}, sPlatform = process.platf
     const aChecks = [['grpc', 'служба atol-grpc-service'], ['esm', 'оркестратор ЕСМ'], ['controller', 'контроллер ЛМ ЧЗ'], ['lm', 'ЛМ ЧЗ']]
       // Вики: :4041 поднимает DkktAgent внутри КОМ-прокси, когда тот держит ККТ, — после перевода ККТ на КОМ-прокси.
       .filter(([sKey]) => !(sKey === 'grpc' && oPack.vendor !== 'atol'));
+    // Windows: atol-grpc-service падает (06.12.2026, ДТО 10.10.9.20: при установке
+    // через 8 с, потом через ~5 мин после запуска), а перезапуска при сбое у неё
+    // нет — ЕСМ теряет ККТ. Включаем перезапуск через 5 с.
+    if (process.platform === 'win32' && oPack.vendor === 'atol') {
+      const { nCode } = await pRun('sc.exe', ['failure', 'atol-grpc-service', 'reset=', '86400', 'actions=', 'restart/5000/restart/5000/restart/5000'], { nTimeoutMs: 30e3 }).catch(() => ({ nCode: -1 }));
+      fJobLog(`служба atol-grpc-service: перезапуск при сбое ${nCode === 0 ? 'включён' : `не включён (sc failure: код ${nCode})`}`, nCode === 0 ? 'info' : 'warn');
+    }
     for (const [sKey, sName] of aChecks) {
-      const bOk = await pWaitPort(O_PORTS[sKey], sKey === 'lm' ? 90e3 : 60e3);
+      let bOk = await pWaitPort(O_PORTS[sKey], sKey === 'lm' ? 90e3 : 60e3);
+      // Windows: atol-grpc-service падает сразу после установки драйвера
+      // (06.12.2026, ДТО 10.10.9.20: «служба неожиданно прервана» через 8 с),
+      // а перезапуска при сбое у неё нет. Вручную стартует нормально — запускаем.
+      if (!bOk && sKey === 'grpc') {
+        const [sCmd, aArgs] = process.platform === 'win32' ? ['sc.exe', ['start', 'atol-grpc-service']] : ['systemctl', ['start', 'atol-grpc-service']];
+        const { nCode } = await pRun(sCmd, aArgs, { nTimeoutMs: 60e3 }).catch(() => ({ nCode: -1 }));
+        fJobLog(`${sName} не отвечает — запускаю её (${sCmd} start: код ${nCode})`, 'warn');
+        bOk = await pWaitPort(O_PORTS[sKey], 30e3);
+      }
       fJobLog(`Проверка: ${sName} (порт ${O_PORTS[sKey]}) — ${bOk ? 'отвечает' : 'не отвечает'}`, bOk ? 'info' : 'warn');
       if (!bOk && sKey !== 'lm') aWarnings.push(`${sName} не отвечает на порту ${O_PORTS[sKey]}`);
     }
