@@ -44,7 +44,7 @@ import { aScriptPayload, aWriteEntries } from './untar.js';
 import {
   S_LINUX_DKKT, S_LINUX_KKT_END, S_LINUX_PROXY_END, S_PAGE as S_COMPROXY_PAGE, S_UNIT, S_UNIT_PORTS, S_VERSION_FILE as S_COMPROXY_VERSION,
   aVikiSerialById, oLinuxUnits, oPickComproxy, sComproxyDir, sComproxyIni, sKnownVersion, sLinuxInstaller, vComproxyVersion,
-  O_WIN_FILES, S_PS_C0C_DEVICES, S_WIN_SERVICE, aBusyComNames, aC0cDeviceIds, aFreeComPair, aWinServiceArgs, oParseIni,
+  O_WIN_FILES, S_PS_C0C_DEVICES, S_WIN_SERVICE, aBusyComNames, aC0cDeviceIds, nC0cFreeNumber, aFreeComPair, aWinServiceArgs, oParseIni,
 } from './comproxy.js';
 import { pDownload, pFetchText } from './update.js';
 import { oInstallLayout } from './layout.js';
@@ -647,8 +647,10 @@ function fCopyDkktWindows(fJobLog, { oEnv = process.env } = {}) {
  */
 async function pRemoveC0cDevices(oStep, fJobLog) {
   let aIds = [];
+  let sFound = '';
   try {
     const { nCode, sOut } = await pRun('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', S_PS_C0C_DEVICES], { nTimeoutMs: 60e3 });
+    sFound = sOut;
     aIds = aC0cDeviceIds(sOut);
     // Что нашлось — в журнал целиком: брошенные устройства бывают разными.
     const aLines = aLogLines(sOut, 20);
@@ -656,13 +658,14 @@ async function pRemoveC0cDevices(oStep, fJobLog) {
     for (const sLine of aLines) fJobLog(`  ${sLine}`);
   } catch (oError) {
     fJobLog(`${oStep.title}: старые устройства com0com не проверены — ${oError.message}`, 'warn');
-    return;
+    return '';
   }
   for (const sId of aIds) {
     const { nCode, sOut } = await pRun('pnputil.exe', ['/remove-device', sId], { nTimeoutMs: 60e3 }).catch((oError) => ({ nCode: -1, sOut: oError.message }));
     fJobLog(nCode === 0 ? `${oStep.title}: удалено старое устройство com0com ${sId}`
       : `${oStep.title}: старое устройство com0com ${sId} не удалено (pnputil: код ${nCode}) ${aLogLines(sOut, 1).join(' ')}`.trim(), nCode === 0 ? 'info' : 'warn');
   }
+  return sFound;
 }
 
 /** Порт Вики на Windows: из задания или единственная Вики по USB (VID:PID, core.js). */
@@ -717,7 +720,7 @@ async function pInstallComproxyWindows(oJob, oStep, sWork, fJobLog) {
   const sC0c = join(sDir, 'c0c');
   let [sVirtual, sVirtualOut] = [oOld.virtual_port, oOld.virtual_port_out];
   if (!sVirtual || !sVirtualOut || !existsSync(join(sC0c, 'setupc.exe'))) {
-    await pRemoveC0cDevices(oStep, fJobLog);
+    const sC0cFound = await pRemoveC0cDevices(oStep, fJobLog);
     const sSetup = join(sFrom, bWindows64() ? 'c0c64' : 'c0c32', 'setup.exe');
     fJobLog(`${oStep.title}: com0com (драйвер виртуальных COM-портов) — ${basename(dirname(sSetup))}\\setup.exe /S`);
     const { nCode } = await pRun(sSetup, ['/S', `/D=${sC0c}`]);
@@ -729,7 +732,9 @@ async function pInstallComproxyWindows(oJob, oStep, sWork, fJobLog) {
     const aBusy = aBusyComNames((await fSetupc(['busynames', 'COM*'])).sOut);
     [sVirtual, sVirtualOut] = aFreeComPair((await aListSerialPorts().catch(() => [])).map((o) => o.path).concat(aBusy, sPhysical));
     if (!sVirtual) throw new Error('нет свободных номеров COM-портов для пары com0com');
-    const oPair = await pRun(join(sC0c, 'setupc.exe'), ['--silent', 'install', `PortName=${sVirtual}`, `PortName=${sVirtualOut}`], { sCwd: sC0c, nTimeoutMs: 5 * 60e3 });
+    // Номер пары — явно, мимо занятых (и у брошенных): сам setupc их не видит.
+    const nPair = nC0cFreeNumber(`${sC0cFound}\n${(await fSetupc(['list'])).sOut}`);
+    const oPair = await fSetupc(['install', String(nPair), `PortName=${sVirtual}`, `PortName=${sVirtualOut}`]);
     for (const sLine of aLogLines(oPair.sOut, 4)) fJobLog(`  ${sLine}`);
     if (oPair.nCode !== 0) throw new Error(`пара портов ${sVirtual}–${sVirtualOut} не создана (setupc: код ${oPair.nCode})`);
   }

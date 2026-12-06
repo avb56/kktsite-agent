@@ -530,17 +530,23 @@ test('КОМ-прокси на Windows: занятые имена — из вы�
   assert.deepEqual(aFreeComPair(['COM3', ...aBusy]), ['COM12', 'COM13']);
 });
 
-test('КОМ-прокси на Windows: удаляются только брошенные устройства com0com (не рабочие и не отключённые), порты раньше шины', async () => {
-  const { aC0cDeviceIds } = await import('../src/comproxy.js');
+test('КОМ-прокси на Windows: брошенные устройства com0com — порты без шины и неработающие; номер новой пары — свободный', async () => {
+  const { aC0cDeviceIds, nC0cFreeNumber } = await import('../src/comproxy.js');
+  // Стенд 06.12.2026: шины нет, порт CNCA0 «OK», в реестре драйвера — CNCA0/CNCB0.
+  const sStand = 'OK|0|0|COM0COM\\PORT\\CNCA0\r\nparam|CNCA0\r\nparam|CNCB0\r\n';
+  assert.deepEqual(aC0cDeviceIds(sStand), ['COM0COM\\PORT\\CNCA0']);
+  assert.equal(nC0cFreeNumber(sStand), 1);
   const sOut = [
-    'Unknown|45|ROOT\\CNCPORTS\\0000', 'Unknown|45|COM0COM\\PORT\\CNCA0', 'Unknown|45|COM0COM\\PORT\\CNCB0',
-    'Error|31|ROOT\\CNCPORTS\\0001', 'Error|31|COM0COM\\PORT\\CNCA1',
-    'OK|0|ROOT\\CNCPORTS\\0002', 'OK|0|COM0COM\\PORT\\CNCA2', 'OK|0|COM0COM\\PORT\\CNCB2',
-    'Error|22|ROOT\\CNCPORTS\\0003', 'Error|22|COM0COM\\PORT\\CNCA3',
+    'Unknown|45|1|ROOT\\CNCPORTS\\0000', 'Unknown|45|1|COM0COM\\PORT\\CNCA3', 'Unknown|45|0|COM0COM\\PORT\\CNCB3',
+    'Error|31|1|ROOT\\COM0COM\\0001', 'Error|31|1|COM0COM\\PORT\\CNCA1',
+    'OK|0|1|ROOT\\COM0COM\\0002', 'OK|0|1|COM0COM\\PORT\\CNCA2', 'OK|0|1|COM0COM\\PORT\\CNCB2',
+    'Error|22|1|ROOT\\COM0COM\\0003', 'Error|22|1|COM0COM\\PORT\\CNCA4',
     '', 'Get-PnpDevice : ошибка',
   ].join('\r\n');
   assert.deepEqual(aC0cDeviceIds(sOut), [
-    'COM0COM\\PORT\\CNCA0', 'COM0COM\\PORT\\CNCB0', 'COM0COM\\PORT\\CNCA1', 'ROOT\\CNCPORTS\\0000', 'ROOT\\CNCPORTS\\0001',
+    'COM0COM\\PORT\\CNCA3', 'COM0COM\\PORT\\CNCB3', 'COM0COM\\PORT\\CNCA1', 'ROOT\\CNCPORTS\\0000', 'ROOT\\COM0COM\\0001',
   ]);
-  assert.deepEqual(aC0cDeviceIds(''), []);
+  assert.equal(nC0cFreeNumber(sOut), 0);
+  assert.equal(nC0cFreeNumber(''), 0);
+  assert.ok(!/"/.test((await import('../src/comproxy.js')).S_PS_C0C_DEVICES), 'без двойных кавычек');
 });

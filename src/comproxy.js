@@ -282,27 +282,51 @@ export function aWinServiceArgs(sDir, sJvm) {
 export const aBusyComNames = (sOut) => [...new Set((String(sOut).match(/\bCOM\d+\b/gi) || []).map((s) => s.toUpperCase()))];
 
 /**
- * PowerShell: устройства com0com — «статус|код проблемы|ID экземпляра», и отсутствующих
- * (после удаления КОМ-прокси его скриптом драйвера нет, а шина и порты остаются
- * в системе, и setupc их не видит). По ID оборудования: шина root\\com0com,
- * порты com0com\\*.
+ * PowerShell: устройства com0com — «статус|код проблемы|есть ли родитель|ID
+ * экземпляра», и отсутствующие; затем «param|CNCA0…» — пары из реестра драйвера.
+ * После удаления КОМ-прокси его скриптом бывает так: шины root\\com0com нет,
+ * а её порт CNCA0 остался и даже «OK» (стенд 06.12.2026); setupc такой пары не
+ * видит и создаёт новую с тем же номером — код 31 «объект с указанным именем
+ * уже существует». Без двойных кавычек — аргумент командной строки.
  */
-export const S_PS_C0C_DEVICES = "Get-PnpDevice | Where-Object { ($_.HardwareID -join ' ') -match 'com0com' } | ForEach-Object { ($_.Status, [int]$_.ConfigManagerErrorCode, $_.InstanceId) -join '|' }";
+export const S_PS_C0C_DEVICES = "Get-PnpDevice | Where-Object { ($_.HardwareID -join ' ') -match 'com0com' } | ForEach-Object { "
+  + "$p = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data; "
+  + "$h = [int][bool]($p -and (Get-PnpDevice -InstanceId $p -ErrorAction SilentlyContinue)); "
+  + "($_.Status, [int]$_.ConfigManagerErrorCode, $h, $_.InstanceId) -join '|' }; "
+  + "Get-ChildItem HKLM:\\SYSTEM\\CurrentControlSet\\Services\\com0com\\Parameters -ErrorAction SilentlyContinue | ForEach-Object { 'param|' + $_.PSChildName }";
+
+const N_CM_PROB_DISABLED = '22';
+const aC0cDevices = (sOut) => String(sOut).split(/\r?\n/)
+  .map((s) => /^\s*(\w+)\|(\d*)\|([01])\|([\w&\\.-]+)\s*$/.exec(s))
+  .filter(Boolean)
+  .map((m) => ({ sStatus: m[1].toUpperCase(), sCode: m[2], bParent: m[3] === '1', sId: m[4] }));
+const bC0cBus = (s) => /^ROOT\\/i.test(s);
 
 /**
- * Брошенные устройства из вывода S_PS_C0C_DEVICES — всё, кроме работающих
- * (OK): отсутствующие (Unknown) и с ошибкой (Error: код 31 и т. п.). Рабочие
- * пары и отключённые пользователем (Error с кодом 22) не трогаем — новая
- * встаёт на свободные номера. Сначала порты, потом шины.
+ * Брошенные устройства из вывода S_PS_C0C_DEVICES: порты без шины (любой
+ * статус) и всё не работающее — отсутствующее (Unknown), с ошибкой (Error:
+ * код 31 и т. п.). Рабочие пары и отключённые пользователем (код 22) не
+ * трогаем — новая пара обходит их номером. Сначала порты, потом шины.
  */
-const N_CM_PROB_DISABLED = '22';
-
 export function aC0cDeviceIds(sOut) {
   const aIds = [];
-  for (const sLine of String(sOut).split(/\r?\n/)) {
-    const m = /^\s*(\w+)\|(\d*)\|([\w&\\.-]+)\s*$/.exec(sLine);
-    if (m && m[1].toUpperCase() !== 'OK' && m[2] !== N_CM_PROB_DISABLED && !aIds.includes(m[3])) aIds.push(m[3]);
+  for (const o of aC0cDevices(sOut)) {
+    const bBroken = o.sStatus !== 'OK' && o.sCode !== N_CM_PROB_DISABLED;
+    const bOrphan = !bC0cBus(o.sId) && !o.bParent;
+    if ((bBroken || bOrphan) && !aIds.includes(o.sId)) aIds.push(o.sId);
   }
-  const bBus = (s) => /^ROOT\\/i.test(s);
-  return [...aIds.filter((s) => !bBus(s)), ...aIds.filter(bBus)];
+  return [...aIds.filter((s) => !bC0cBus(s)), ...aIds.filter(bC0cBus)];
+}
+
+/**
+ * Номер новой пары для «setupc install <n>»: первый, которого нет ни у
+ * устройств (CNCA<n>/CNCB<n>), ни в реестре драйвера — и у удалённых брошенных
+ * тоже (их имена в ядре могут жить до перезагрузки).
+ */
+export function nC0cFreeNumber(sOut) {
+  const oUsed = new Set();
+  for (const m of String(sOut).matchAll(/\bCNC[AB](\d+)\b/gi)) oUsed.add(Number(m[1]));
+  let n = 0;
+  while (oUsed.has(n)) n += 1;
+  return n;
 }
