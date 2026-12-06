@@ -44,7 +44,7 @@ import { aScriptPayload, aWriteEntries } from './untar.js';
 import {
   S_LINUX_DKKT, S_LINUX_KKT_END, S_LINUX_PROXY_END, S_PAGE as S_COMPROXY_PAGE, S_UNIT, S_UNIT_PORTS, S_VERSION_FILE as S_COMPROXY_VERSION,
   aVikiSerialById, oLinuxUnits, oPickComproxy, sComproxyDir, sComproxyIni, sKnownVersion, sLinuxInstaller, vComproxyVersion,
-  O_WIN_FILES, S_PS_C0C_DEVICES, S_WIN_SERVICE, aBusyComNames, aC0cDeviceIds, aC0cPairNumbers, aFreeComPair, aWinServiceArgs, oParseIni,
+  O_WIN_FILES, S_PS_C0C_DEVICES, S_WIN_SERVICE, aBusyComNames, aC0cDeviceIds, aFreeComPair, aWinServiceArgs, oParseIni,
 } from './comproxy.js';
 import { pDownload, pFetchText } from './update.js';
 import { oInstallLayout } from './layout.js';
@@ -638,7 +638,8 @@ function fCopyDkktWindows(fJobLog, { oEnv = process.env } = {}) {
 }
 
 /**
- * Устройства com0com, оставшиеся от прежнего КОМ-прокси, — удалить до установки:
+ * Брошенные устройства com0com (от прежнего КОМ-прокси) — удалить до установки;
+ * рабочие (статус OK) не трогаем:
  * его uninstall убирает драйвер, а шина и порты остаются в системе (setupc их
  * уже не видит), и новая пара не запускается — «Код 31: объект с указанным
  * именем уже существует». pnputil /remove-device — Windows 10 2004 и новее;
@@ -718,15 +719,9 @@ async function pInstallComproxyWindows(oJob, oStep, sWork, fJobLog) {
     const { nCode } = await pRun(sSetup, ['/S', `/D=${sC0c}`]);
     if (nCode !== 0 || !existsSync(join(sC0c, 'setupc.exe'))) throw new Error(`com0com не установился (код ${nCode})`);
     const fSetupc = (aArgs) => pRun(join(sC0c, 'setupc.exe'), ['--silent', ...aArgs], { sCwd: sC0c, nTimeoutMs: 5 * 60e3 });
-    // Старые пары (КОМ-прокси ставили и удаляли, остались устройства и имена) —
-    // удалить: иначе Windows не запускает новую пару («Код 31: объект с указанным
-    // именем уже существует»). КОМ-прокси на этом ПК ставится заново — пары чужие ему.
-    for (const n of aC0cPairNumbers((await fSetupc(['list'])).sOut)) {
-      const oRemove = await fSetupc(['remove', String(n)]);
-      fJobLog(`${oStep.title}: com0com — удалена старая пара ${n}${oRemove.nCode ? ` (код ${oRemove.nCode})` : ''}`, oRemove.nCode ? 'warn' : 'info');
-    }
     const { aListSerialPorts } = await import('./serial.js');
-    // Занятые имена — и порты в системе, и записи ComDB (busynames), и порт ККТ.
+    // Рабочие пары com0com (чужие программы) не трогаем — обходим нумерацией:
+    // занятые имена — и порты в системе, и записи ComDB (busynames), и порт ККТ.
     const aBusy = aBusyComNames((await fSetupc(['busynames', 'COM*'])).sOut);
     [sVirtual, sVirtualOut] = aFreeComPair((await aListSerialPorts().catch(() => [])).map((o) => o.path).concat(aBusy, sPhysical));
     if (!sVirtual) throw new Error('нет свободных номеров COM-портов для пары com0com');

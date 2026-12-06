@@ -523,19 +523,23 @@ test('КОМ-прокси на Windows: служба запущена — по �
   assert.equal(bScRunning(''), false);
 });
 
-test('КОМ-прокси на Windows: старые пары com0com и занятые имена — из вывода setupc', async () => {
-  const { aC0cPairNumbers, aBusyComNames, aFreeComPair } = await import('../src/comproxy.js');
-  const sList = '       CNCA0 PortName=COM12\r\n       CNCB0 PortName=COM13\r\n       CNCA2 PortName=-\r\n       CNCB2 PortName=COM20\r\n';
-  assert.deepEqual(aC0cPairNumbers(sList), [0, 2]);
-  assert.deepEqual(aC0cPairNumbers(''), []);
+test('КОМ-прокси на Windows: занятые имена — из вывода setupc busynames', async () => {
+  const { aBusyComNames, aFreeComPair } = await import('../src/comproxy.js');
   const aBusy = aBusyComNames('COM1\r\nCOM10\r\ncom11\r\nCOM10\r\n');
   assert.deepEqual(aBusy, ['COM1', 'COM10', 'COM11']);
   assert.deepEqual(aFreeComPair(['COM3', ...aBusy]), ['COM12', 'COM13']);
 });
 
-test('КОМ-прокси на Windows: старые устройства com0com — порты раньше шины', async () => {
+test('КОМ-прокси на Windows: удаляются только брошенные устройства com0com, порты раньше шины', async () => {
   const { aC0cDeviceIds } = await import('../src/comproxy.js');
-  const sOut = 'ROOT\\CNCPORTS\\0000\r\nCOM0COM\\PORT\\CNCA0\r\nCOM0COM\\PORT\\CNCB0\r\n\r\nCOM0COM\\PORT\\CNCA0\r\nGet-PnpDevice : ошибка\r\n';
-  assert.deepEqual(aC0cDeviceIds(sOut), ['COM0COM\\PORT\\CNCA0', 'COM0COM\\PORT\\CNCB0', 'ROOT\\CNCPORTS\\0000']);
+  const sOut = [
+    'Unknown|ROOT\\CNCPORTS\\0000', 'Unknown|COM0COM\\PORT\\CNCA0', 'Unknown|COM0COM\\PORT\\CNCB0',
+    'Error|ROOT\\CNCPORTS\\0001', 'Error|COM0COM\\PORT\\CNCA1',
+    'OK|ROOT\\CNCPORTS\\0002', 'OK|COM0COM\\PORT\\CNCA2', 'OK|COM0COM\\PORT\\CNCB2',
+    '', 'Get-PnpDevice : ошибка',
+  ].join('\r\n');
+  assert.deepEqual(aC0cDeviceIds(sOut), [
+    'COM0COM\\PORT\\CNCA0', 'COM0COM\\PORT\\CNCB0', 'COM0COM\\PORT\\CNCA1', 'ROOT\\CNCPORTS\\0000', 'ROOT\\CNCPORTS\\0001',
+  ]);
   assert.deepEqual(aC0cDeviceIds(''), []);
 });

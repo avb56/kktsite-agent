@@ -278,29 +278,28 @@ export function aWinServiceArgs(sDir, sJvm) {
   ];
 }
 
-/**
- * Номера пар com0com из вывода «setupc list» («CNCA0 PortName=COM12»,
- * «CNCB0 PortName=COM13»): [0]. Пара — CNCAn и CNCBn.
- */
-export function aC0cPairNumbers(sOut) {
-  const oSet = new Set();
-  for (const m of String(sOut).matchAll(/\bCNC[AB](\d+)\b/g)) oSet.add(Number(m[1]));
-  return [...oSet].sort((a, b) => a - b);
-}
-
 /** Имена COM-портов из вывода «setupc busynames COM*» (ComDB и устройства). */
 export const aBusyComNames = (sOut) => [...new Set((String(sOut).match(/\bCOM\d+\b/gi) || []).map((s) => s.toUpperCase()))];
 
 /**
- * PowerShell: экземпляры устройств com0com — и отсутствующих (после удаления
- * КОМ-прокси его скриптом драйвера нет, а шина и порты остаются в системе, и
- * setupc их не видит). По ID оборудования: шина root\\com0com, порты com0com\\*.
+ * PowerShell: устройства com0com — «статус|ID экземпляра», и отсутствующих
+ * (после удаления КОМ-прокси его скриптом драйвера нет, а шина и порты остаются
+ * в системе, и setupc их не видит). По ID оборудования: шина root\\com0com,
+ * порты com0com\\*.
  */
-export const S_PS_C0C_DEVICES = "Get-PnpDevice | Where-Object { ($_.HardwareID -join ' ') -match 'com0com' } | ForEach-Object { $_.InstanceId }";
+export const S_PS_C0C_DEVICES = "Get-PnpDevice | Where-Object { ($_.HardwareID -join ' ') -match 'com0com' } | ForEach-Object { ($_.Status, $_.InstanceId) -join '|' }";
 
-/** ID экземпляров из вывода S_PS_C0C_DEVICES: сначала порты, потом шины. */
+/**
+ * Брошенные устройства из вывода S_PS_C0C_DEVICES — всё, кроме работающих
+ * (OK): отсутствующие (Unknown) и с ошибкой (Error: код 31 и т. п.). Рабочие
+ * пары не трогаем — новая встаёт на свободные номера. Сначала порты, потом шины.
+ */
 export function aC0cDeviceIds(sOut) {
-  const aIds = [...new Set(String(sOut).split(/\r?\n/).map((s) => s.trim()).filter((s) => /^[\w&\\.-]+$/.test(s)))];
+  const aIds = [];
+  for (const sLine of String(sOut).split(/\r?\n/)) {
+    const m = /^\s*(\w+)\|([\w&\\.-]+)\s*$/.exec(sLine);
+    if (m && m[1].toUpperCase() !== 'OK' && !aIds.includes(m[2])) aIds.push(m[2]);
+  }
   const bBus = (s) => /^ROOT\\/i.test(s);
   return [...aIds.filter((s) => !bBus(s)), ...aIds.filter(bBus)];
 }
