@@ -1408,7 +1408,7 @@ function fRenderEsm(oState) {
   } else if (!oState.kkt) {
     sState = oState.deviceSerial
       ? `ЕСМ ${oState.version} не видит эту ККТ (видит: ${oState.kkts.join(', ') || 'ни одной'}). Проверьте, что драйвер ККТ установлен из дистрибутива ЕСМ и его служба запущена.`
-      : `ЕСМ ${oState.version} установлен, ККТ не подключена — шаг «ККТ АТОЛ».`;
+      : `ЕСМ ${oState.version} установлен, ККТ не подключена — шаг «${oKktVendor(sWizVendor())?.kkt || 'ККТ'}».`;
     bError = true;
   } else {
     const oKkt = oState.kkt;
@@ -1657,12 +1657,10 @@ async function pLoadPinst(oButton) {
 
 async function pPinstRun(oButton) {
   if (!oPinst?.pack) return;
-  if (!await pConfirm('Установить ТС ПИоТ? Сервер кассы перезапустится в режим установки: ККТ будут отключены, '
-    + 'касса не сможет печатать несколько минут. Установщики работают без окон, по окончании сервер перезапустится сам.', 'Установить')) return;
   fButtonBusy(oButton, true);
   try {
     await pApi('POST', 'agentPiotInstall', { action: 'install', pack: oPinst.pack.path, acceptLicense: $('pinst-consent').checked });
-    oNotify.info('Установка ТС ПИоТ начинается — сервер кассы перезапускается');
+    oNotify.info('Установка ТС ПИоТ начинается — сервер кассы перезапускается, несколько минут касса не печатает');
     bPinstWasRunning = true;
     fRenderPinst({ ...oPinst, installing: true });
     nPinstTimer = setTimeout(() => pLoadPinst(), 4000);
