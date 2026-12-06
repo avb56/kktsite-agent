@@ -699,6 +699,20 @@ async function pInstallComproxyWindows(oJob, oStep, sWork, fJobLog) {
     for (const sLine of aLogLines(oPair.sOut, 4)) fJobLog(`  ${sLine}`);
     if (oPair.nCode !== 0) throw new Error(`пара портов ${sVirtual}–${sVirtualOut} не создана (setupc: код ${oPair.nCode})`);
   }
+  // setupc создаёт устройства, но драйвер Windows может и не запустить (Диспетчер
+  // устройств: код 31 и т. п.) — тогда портов нет в системе, и КОМ-прокси ждать нечего.
+  const { aListSerialPorts } = await import('./serial.js');
+  let aPorts = [];
+  for (let i = 0; i < 10; i += 1) {
+    aPorts = (await aListSerialPorts().catch(() => [])).map((o) => o.path.toUpperCase());
+    if (aPorts.includes(sVirtual.toUpperCase()) && aPorts.includes(sVirtualOut.toUpperCase())) break;
+    await new Promise((f) => setTimeout(f, 1000));
+  }
+  if (!aPorts.includes(sVirtualOut.toUpperCase())) {
+    throw new Error(`порты ${sVirtual}–${sVirtualOut} не появились в Windows: драйвер com0com не запустился. `
+      + 'Диспетчер устройств → «com0com - bus for serial port pair emulator»: состояние устройства покажет причину; '
+      + 'часто помогает перезагрузка ПК и повтор установки');
+  }
   writeFileSync(join(sDir, 'ComProxy.ini'), sComproxyIni({ sPhysical, sVirtual, sVirtualOut, sDkktDir: sDir }).replace(/\n/g, '\r\n'));
   fJobLog(`${oStep.title} ${oSrc.version}: ${sDir}; ККТ — ${sPhysical}, пара ${sVirtual}–${sVirtualOut}, агенту — ${sVirtualOut}`);
   const oInstall = await pRun(join(sDir, 'ComProxySrv.exe'), aWinServiceArgs(sDir, sJvm), { sCwd: sDir, nTimeoutMs: 60e3 });

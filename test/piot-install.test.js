@@ -513,3 +513,12 @@ test('КОМ-прокси на Windows: пара COM-портов — первы
   assert.equal(bPiotDevice('viki', oViki('COM11'), 'COM11'), true);
   assert.equal(bPiotDevice('viki', oViki('3'), 'COM11'), false);
 });
+
+test('КОМ-прокси на Windows: служба запущена — по коду состояния sc query на любом языке', async () => {
+  const { bScRunning } = await import('../src/comproxy.js');
+  assert.equal(bScRunning('SERVICE_NAME: ComProxy\r\n        STATE              : 4  RUNNING\r\n'), true);
+  assert.equal(bScRunning('Имя_службы: ComProxy\r\n        СОСТОЯНИЕ          : 4  RUNNING\r\n'), true);
+  assert.equal(bScRunning('\x8e\xa1\xe9\xa8\xa5          : 4  RUNNING'), true, 'OEM-кодировка');
+  assert.equal(bScRunning('        СОСТОЯНИЕ          : 1  STOPPED\r\n'), false);
+  assert.equal(bScRunning(''), false);
+});

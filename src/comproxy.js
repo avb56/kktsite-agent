@@ -203,8 +203,12 @@ const pExecOut = (sFile, aArgs) => new Promise((fDone) => {
 });
 
 /** Служба КОМ-прокси запущена. */
+/** Служба запущена — по выводу sc query на любом языке Windows. */
+export const bScRunning = (sOut) => /:\s*4\s+RUNNING\b/.test(String(sOut));
+
 export async function pComproxyActive(sPlatform = process.platform) {
-  if (sPlatform === 'win32') return /STATE\s*:\s*4\b/.test(await pExecOut('sc.exe', ['query', S_WIN_SERVICE]));
+  // «STATE : 4 RUNNING»; на русской Windows — «СОСТОЯНИЕ» (и в кодировке OEM): по коду.
+  if (sPlatform === 'win32') return bScRunning(await pExecOut('sc.exe', ['query', S_WIN_SERVICE]));
   if (sPlatform === 'linux') return (await pExecOut('systemctl', ['is-active', S_UNIT])).trim() === 'active';
   return false;
 }
