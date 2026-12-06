@@ -686,7 +686,10 @@ async function pRemoveC0cDevices(oStep, fJobLog) {
     aIds = aC0cDeviceIds(sOut);
     // Что нашлось — в журнал целиком: брошенные устройства бывают разными.
     const aLines = aLogLines(sOut, 20);
-    fJobLog(`${oStep.title}: устройства com0com в системе — ${aLines.length ? '' : 'нет'}${nCode ? ` (PowerShell: код ${nCode})` : ''}`);
+    // Код 1 без вывода — Get-PnpDevice ничего не нашёл (его «ошибка» при пустом
+    // результате): это «нет», а не сбой.
+    const sCode = nCode && aLines.length ? ` (PowerShell: код ${nCode})` : '';
+    fJobLog(`${oStep.title}: ${aLines.length ? 'устройства com0com в системе:' : 'устройств com0com в системе нет'}${sCode}`);
     for (const sLine of aLines) fJobLog(`  ${sLine}`);
   } catch (oError) {
     fJobLog(`${oStep.title}: старые устройства com0com не проверены — ${oError.message}`, 'warn');

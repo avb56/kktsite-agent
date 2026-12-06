@@ -1381,10 +1381,17 @@ function fEsmFillDevices() {
   const bGood = (o) => bPiotKkt(sVendor, o);
   // Подключённые — первыми: ЕСМ видит только их.
   const aGood = aDevices.filter(bGood).sort((oA, oB) => Number(oB.isActive) - Number(oA.isActive));
-  const oDefault = aGood.find((o) => o.isDefault) ?? aGood[0] ?? aDevices.find((o) => o.isDefault) ?? aDevices[0];
+  // ККТ этого производителя нет — ЕСМ спрашиваем без ККТ: состояние чужой
+  // (ККТ по умолчанию) в шагах мастера сбивало бы с толку (06.12.2026: у Вики
+  // шаги «Смена» и «Регистрация» показывали Ритейл).
+  if (!aGood.length) {
+    const oNone = new Option(`— ${oKktVendor(sVendor)?.kkt || 'ККТ'} не добавлена —`, '');
+    $('esm-device').prepend(oNone);
+  }
+  const oDefault = aGood.find((o) => o.isDefault) ?? aGood[0];
   const oWas = aDevices.find((o) => o.id === sWas);
-  $('esm-device').value = oWas && (bGood(oWas) || !aGood.length) ? sWas : oDefault?.id ?? '';
-  $('esm-device-row').hidden = aDevices.length < 2;
+  $('esm-device').value = oWas && bGood(oWas) ? sWas : oDefault?.id ?? '';
+  $('esm-device-row').hidden = aDevices.length < 2 && aGood.length === aDevices.length;
   if ($('esm-device').value !== sWas && oEsm) pLoadEsm();
   else fRenderWizard();
 }

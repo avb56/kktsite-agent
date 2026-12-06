@@ -481,8 +481,9 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
 
     // ЕСМ «под ключ» для ККТ deviceID: смена, регистрация ТС ПИоТ, ЛМ ЧЗ.
     if (sPath === '/api/v2/agentEsm') {
-      // Без ККТ (мастер ТС ПИоТ до шага «ККТ АТОЛ») — состояние самого ЕСМ.
-      const oDevice = sMethod === 'GET' && !sDeviceId && !oRegistry.aList().length ? null : oRegistry.oGet(sDeviceId);
+      // GET без ККТ (мастер ТС ПИоТ: ККТ его производителя ещё не добавлена) —
+      // состояние самого ЕСМ, а не ККТ по умолчанию: та может быть другого производителя.
+      const oDevice = sMethod === 'GET' && !sDeviceId ? null : oRegistry.oGet(sDeviceId);
       const sSerial = oDevice ? await pDeviceSerial(oDevice) : '';
       // Драйвер Посцентра загружен — его модулю ТС ПИоТ нужен :4042: занят чужим (служба АТОЛ) — мастер предупредит.
       // КОМ-прокси (Вики): :4042 — его DkktAgent; занят модулем Посцентра в агенте или службой АТОЛ — тоже.
