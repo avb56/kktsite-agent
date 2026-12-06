@@ -522,3 +522,13 @@ test('КОМ-прокси на Windows: служба запущена — по �
   assert.equal(bScRunning('        СОСТОЯНИЕ          : 1  STOPPED\r\n'), false);
   assert.equal(bScRunning(''), false);
 });
+
+test('КОМ-прокси на Windows: старые пары com0com и занятые имена — из вывода setupc', async () => {
+  const { aC0cPairNumbers, aBusyComNames, aFreeComPair } = await import('../src/comproxy.js');
+  const sList = '       CNCA0 PortName=COM12\r\n       CNCB0 PortName=COM13\r\n       CNCA2 PortName=-\r\n       CNCB2 PortName=COM20\r\n';
+  assert.deepEqual(aC0cPairNumbers(sList), [0, 2]);
+  assert.deepEqual(aC0cPairNumbers(''), []);
+  const aBusy = aBusyComNames('COM1\r\nCOM10\r\ncom11\r\nCOM10\r\n');
+  assert.deepEqual(aBusy, ['COM1', 'COM10', 'COM11']);
+  assert.deepEqual(aFreeComPair(['COM3', ...aBusy]), ['COM12', 'COM13']);
+});

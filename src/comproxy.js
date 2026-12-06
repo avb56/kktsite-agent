@@ -277,3 +277,16 @@ export function aWinServiceArgs(sDir, sJvm) {
     '--StopMode', 'jvm', '--StopClass', 'org.comproxy.Main', '--StopMethod', 'stop',
   ];
 }
+
+/**
+ * Номера пар com0com из вывода «setupc list» («CNCA0 PortName=COM12»,
+ * «CNCB0 PortName=COM13»): [0]. Пара — CNCAn и CNCBn.
+ */
+export function aC0cPairNumbers(sOut) {
+  const oSet = new Set();
+  for (const m of String(sOut).matchAll(/\bCNC[AB](\d+)\b/g)) oSet.add(Number(m[1]));
+  return [...oSet].sort((a, b) => a - b);
+}
+
+/** Имена COM-портов из вывода «setupc busynames COM*» (ComDB и устройства). */
+export const aBusyComNames = (sOut) => [...new Set((String(sOut).match(/\bCOM\d+\b/gi) || []).map((s) => s.toUpperCase()))];
