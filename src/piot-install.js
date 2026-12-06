@@ -648,8 +648,12 @@ function fCopyDkktWindows(fJobLog, { oEnv = process.env } = {}) {
 async function pRemoveC0cDevices(oStep, fJobLog) {
   let aIds = [];
   try {
-    const { sOut } = await pRun('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', S_PS_C0C_DEVICES], { nTimeoutMs: 60e3 });
+    const { nCode, sOut } = await pRun('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', S_PS_C0C_DEVICES], { nTimeoutMs: 60e3 });
     aIds = aC0cDeviceIds(sOut);
+    // Что нашлось — в журнал целиком: брошенные устройства бывают разными.
+    const aLines = aLogLines(sOut, 20);
+    fJobLog(`${oStep.title}: устройства com0com в системе — ${aLines.length ? '' : 'нет'}${nCode ? ` (PowerShell: код ${nCode})` : ''}`);
+    for (const sLine of aLines) fJobLog(`  ${sLine}`);
   } catch (oError) {
     fJobLog(`${oStep.title}: старые устройства com0com не проверены — ${oError.message}`, 'warn');
     return;
