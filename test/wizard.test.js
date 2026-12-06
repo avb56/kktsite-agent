@@ -37,6 +37,11 @@ test('мастер: ККТ есть, но ЕСМ её не видит — оши
   const o = fStates({ oEsm: { available: true, kkt: null }, aDevices: [oAtol], sDeviceId: '1' });
   assert.equal(o.kkt, 'failed');
   assert.equal(o.shift, 'todo', 'дальше — только когда ЕСМ увидит ККТ');
+  const oWait = fStates({ oEsm: { available: true, kkt: null }, aDevices: [oAtol], sDeviceId: '1', bEsmSeeWait: true });
+  assert.equal(oWait.kkt, 'busy', 'только что подключена — ЕСМ ищет её, это не ошибка');
+  assert.equal(oWait.shift, 'todo');
+  const oOff = { ...oAtol, isActive: false };
+  assert.equal(fStates({ oEsm: { available: true, kkt: null }, aDevices: [oOff], sDeviceId: '1', bEsmSeeWait: true }).kkt, 'failed', 'не подключена к серверу кассы — ждать нечего');
 });
 
 test('мастер: смена, регистрация, ЛМ ЧЗ, проверка кодов', () => {

@@ -60,6 +60,13 @@ export function sPiotPortProblem(oEsm, sVendor) {
   return '';
 }
 
+/**
+ * Сколько ждать, пока ЕСМ увидит только что подключённую ККТ, прежде чем
+ * показать ошибку: его связь с портом драйвера (4042) повторяется с паузой —
+ * на Windows до минуты (06.12.2026, все три производителя).
+ */
+export const N_ESM_SEE_WAIT_MS = 90e3;
+
 /** Прошивка Вики, с которой работает DkktAgent (инструкция ЕСП v1.8, «Минимальные требования»). */
 export const S_VIKI_MIN_FIRMWARE = '665.4.45';
 
@@ -94,9 +101,10 @@ export function sLmStatusText(oLmState) {
  * aDevices — список ККТ; sDeviceId — ККТ, выбранная для ЕСМ; oFind — поиск
  * ККТ { busy, done, found: [] }; sVendor — производитель ККТ (vendors.js);
  * bDriver — драйвер этой ККТ загружен в сервер кассы (Посцентр: его ставит
- * тот же шаг «Установка» — без него ЕСМ не увидит Штрих-М).
+ * тот же шаг «Установка» — без него ЕСМ не увидит Штрих-М); bEsmSeeWait —
+ * ККТ подключена недавно (N_ESM_SEE_WAIT_MS), ЕСМ её ещё ищет: не ошибка.
  */
-export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDeviceId = '', oFind = {}, sVendor = 'atol', bDriver = true } = {}) {
+export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDeviceId = '', oFind = {}, sVendor = 'atol', bDriver = true, bEsmSeeWait = false } = {}) {
   const oVendor = oKktVendor(sVendor) || oKktVendor('atol');
   const oProxy = oEsm?.comproxy || null;
   const bMine = (oD) => bPiotDevice(oVendor.id, oD, oProxy?.kktPort);
@@ -140,6 +148,7 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
   else if (oFind.busy) o.kkt = ['busy', `ищу ${oVendor.kkt}`];
   else if (bProxyDown && bEsmUp) o.kkt = ['failed', 'служба КОМ-прокси не запущена'];
   else if (sPort && bEsmUp) o.kkt = ['failed', sPort];
+  else if (oDevice && bMine(oDevice) && bEsmUp && oDevice.isActive && bEsmSeeWait) o.kkt = ['busy', 'жду, пока ЕСМ увидит ККТ'];
   else if (oDevice && bMine(oDevice) && bEsmUp) {
     o.kkt = ['failed', !oDevice.isActive ? 'ККТ не подключена к серверу кассы'
       : oVendor.id === 'viki' ? `ЕСМ не видит эту ККТ — ЕСМ работает с Вики на прошивке ${S_VIKI_MIN_FIRMWARE} и новее` : 'ЕСМ не видит эту ККТ'];

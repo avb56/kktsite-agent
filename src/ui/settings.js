@@ -3,7 +3,7 @@
 // activate/deactivateDevice, utils/mapping, settings), поэтому всё, что
 // делается здесь, можно сделать и curl-ом.
 
-import { aWizardSteps, bPinstBusy, S_VIKI_MIN_FIRMWARE, sDefaultVendor, sEsmShiftState, sLmStatusText, sPiotPortProblem } from './wizard.js';
+import { aWizardSteps, bPinstBusy, N_ESM_SEE_WAIT_MS, S_VIKI_MIN_FIRMWARE, sDefaultVendor, sEsmShiftState, sLmStatusText, sPiotPortProblem } from './wizard.js';
 import { A_KKT_VENDORS, bPiotDevice, oKktVendor, sDeviceVendor, sVendorOfPack } from './vendors.js';
 
 // Порт КОМ-прокси для агента — один на ПК, не от выбранной ККТ: запоминаем из
@@ -1409,6 +1409,19 @@ const sEsmMark = (oCheck) => (!oCheck ? '—' : oCheck.ok ? `в порядке${
 let oEsm = null; // последнее состояние agentEsm — для мастера
 let nEsmTimer = 0;
 
+// ККТ ЕСМ подключена к серверу кассы, а ЕСМ её ещё не видит: первые
+// N_ESM_SEE_WAIT_MS это ожидание, а не ошибка — ЕСМ находит ККТ до минуты.
+const oEsmSeeWait = { sId: '', nSince: 0 };
+function bEsmSeeWaiting() {
+  const oDevice = aDevices.find((o) => o.id === fEsmDeviceId());
+  if (!oDevice?.isActive || !oEsm?.available || oEsm.kkt) {
+    oEsmSeeWait.sId = '';
+    return false;
+  }
+  if (oEsmSeeWait.sId !== oDevice.id) Object.assign(oEsmSeeWait, { sId: oDevice.id, nSince: Date.now() });
+  return Date.now() - oEsmSeeWait.nSince < N_ESM_SEE_WAIT_MS;
+}
+
 function fRenderEsm(oState) {
   oEsm = oState;
   if (oState && 'comproxy' in oState) sComproxyKktPort = oState.comproxy?.kktPort || '';
@@ -1419,10 +1432,12 @@ function fRenderEsm(oState) {
     sState = oState.error;
     bError = true;
   } else if (!oState.kkt) {
-    sState = oState.deviceSerial
-      ? `ЕСМ ${oState.version} не видит эту ККТ${oState.kkts.length ? ` (видит: ${oState.kkts.join(', ')})` : ''}. Только что подключённую ККТ ЕСМ находит до минуты — состояние обновится само. Дольше — проверьте, что драйвер ККТ установлен из дистрибутива ЕСМ и его служба запущена.`
-      : `ЕСМ ${oState.version} установлен, ККТ не подключена — шаг «${oKktVendor(sWizVendor())?.kkt || 'ККТ'}».`;
-    bError = true;
+    const bSeeWait = Boolean(oState.deviceSerial) && bEsmSeeWaiting();
+    sState = bSeeWait ? `ЕСМ ${oState.version} ищет подключённую ККТ — обычно до минуты, состояние обновится само.`
+      : oState.deviceSerial
+        ? `ЕСМ ${oState.version} не видит эту ККТ${oState.kkts.length ? ` (видит: ${oState.kkts.join(', ')})` : ''}: не нашёл её за полторы минуты после подключения. Проверьте, что драйвер ККТ установлен из дистрибутива ЕСМ и его служба запущена.`
+        : `ЕСМ ${oState.version} установлен, ККТ не подключена — шаг «${oKktVendor(sWizVendor())?.kkt || 'ККТ'}».`;
+    bError = !bSeeWait;
   } else {
     const oKkt = oState.kkt;
     const oInst = oState.instance;
@@ -1485,7 +1500,7 @@ function fRenderEsm(oState) {
     if (!document.hidden && location.hash === '#piot') pLoadEsm();
     else nEsmTimer = setTimeout(fTick, 15000);
   };
-  if (bWaiting) nEsmTimer = setTimeout(fTick, 15000);
+  if (bWaiting) nEsmTimer = setTimeout(fTick, bEsmSeeWaiting() ? 5000 : 15000);
 }
 
 async function pLoadEsm(oButton) {
@@ -1851,7 +1866,7 @@ function fRenderWizard() {
   sWizVendorShown = sVendor;
   fRenderWizardVendors();
   const bDriver = sVendor === 'shtrih' ? !sWizardShtrihDriverProblem() : sVendor === 'viki' ? Boolean(oEsm?.comproxy?.installed) : true;
-  const aSteps = aWizardSteps({ oPinst, oEsm, aDevices, sDeviceId: fEsmDeviceId(), oFind: oWizFind, sVendor, bDriver });
+  const aSteps = aWizardSteps({ oPinst, oEsm, aDevices, sDeviceId: fEsmDeviceId(), oFind: oWizFind, sVendor, bDriver, bEsmSeeWait: bEsmSeeWaiting() });
   // Перешли к другому шагу — свёрнутое руками снова раскрывается само.
   const sCurrent = aSteps.find((o) => o.state !== 'done')?.id || '';
   if (sCurrent !== sWizCurrent) {
@@ -1955,7 +1970,11 @@ function fRenderWizardKkt() {
   const oMove = bHave ? null : sVendor === 'shtrih' ? oWizardShtrihElsewhere() : sVendor === 'viki' ? oWizardVikiElsewhere() : null;
   const sDriver = sVendor === 'shtrih' ? sWizardShtrihDriverProblem() : sVendor === 'viki' ? sWizardComproxyProblem() : '';
   const sPort = sPiotPortProblem(oEsm, sVendor);
-  if (bHave) {
+  const bProxyDown = sVendor === 'viki' && oEsm?.comproxy && !oEsm.comproxy.active;
+  const bSeeWait = bHave && !oEsm?.kkt && !sPort && !bProxyDown && !sDriver && bEsmSeeWaiting();
+  if (bSeeWait) {
+    oState.replaceChildren(oSpin(), ` ККТ «${oDevice.name}» подключена. Жду, пока ЕСМ её увидит — обычно до минуты.`);
+  } else if (bHave) {
     if (oEsm?.kkt) oState.textContent = `ККТ «${oDevice.name}» подключена, ЕСМ её видит: ${oEsm.kkt.model}, ЗН ${oEsm.kkt.serial}.`;
     else {
       oState.textContent = sPort ? `${sPort[0].toUpperCase()}${sPort.slice(1)}.`
@@ -2006,6 +2025,8 @@ function fRenderWizardKkt() {
   $('wiz-kkt-add').hidden = bHave ? oDevice.isActive : (Boolean(sDriver) || (!oMove && !aNew.length));
   $('wiz-kkt-find').hidden = bHave || Boolean(oMove) || Boolean(sDriver) || sVendor === 'viki';
   $('wiz-kkt-find').disabled = oWizFind.busy;
+  // Пока ЕСМ ищет ККТ — без «Другое подключение…»: его место после ошибки.
+  $('wiz-kkt-other').hidden = bSeeWait;
 }
 
 async function pWizardFindKkt() {
