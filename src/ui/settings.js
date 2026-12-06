@@ -107,6 +107,7 @@ const O_NOTIFY_ICONS = {
   error: 'M11 15h2v2h-2zm0-8h2v6h-2zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z',
   info: 'M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20, 12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10, 10 0 0,0 12,2M11,17H13V11H11V17Z',
 };
+const S_WARN_ICON = 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z';
 const S_CLOSE_ICON = 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z';
 const aNotifyQueue = [];
 let nNotifyTimer = 0;
@@ -208,7 +209,29 @@ async function pLoadServerInfo() {
   if (oInfo.shtrihDriverPath) aLine.push('драйвер Посцентра');
   fShowShtrihDriverState();
   aLine.push(oInfo.os);
-  $('server-line').textContent = aLine.join(' · ');
+  // Замечание о драйвере (Linux: библиотека с правами 666) — значком у «драйвер
+  // ДТО» с подсказкой, а не плашкой над вкладками: это не авария, а совет.
+  const oLine = $('server-line');
+  oLine.replaceChildren();
+  aLine.forEach((sPart, n) => {
+    if (n) oLine.append(' · ');
+    oLine.append(sPart);
+    if (n === 1 && oInfo.driverWarning) {
+      const oTip = document.createElement('button');
+      oTip.type = 'button';
+      oTip.className = 'tip-icon warn';
+      oTip.setAttribute('aria-label', 'Замечание о драйвере');
+      oTip.setAttribute('aria-describedby', 'driver-tip');
+      oTip.innerHTML = sSvg(S_WARN_ICON);
+      // Подсказка — соседним элементом: от кнопки ::after считал бы ширину по значку.
+      const oText = document.createElement('span');
+      oText.className = 'tip-text';
+      oText.id = 'driver-tip';
+      oText.setAttribute('role', 'tooltip');
+      oText.textContent = oInfo.driverWarning;
+      oLine.append(' ', oTip, oText);
+    }
+  });
 
   const oAlerts = $('driver-alerts');
   oAlerts.replaceChildren();
@@ -241,7 +264,6 @@ async function pLoadServerInfo() {
       oDiv.append(oButton);
     }
   }
-  if (oInfo.driverWarning) fAlert('warn', oInfo.driverWarning);
   if (oInfo.shtrihDriverArchError && !oInfo.stopped) fAlert('err', `Драйвер Посцентра не загружен. ${oInfo.shtrihDriverArchError}`);
   // Скрывается вложенный блок, а не раздел: hidden разделов — у вкладок.
   $('restart-panel').hidden = !oInfo.canRestart;

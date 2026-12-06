@@ -341,3 +341,18 @@ summary { cursor: pointer; color: var(--muted); }
 /* «Синхронизировать» в «Лицензии»: по строке на ККТ. */
 #policy-sync-result { margin: 0 0 0 20px; padding-left: 1.2em; }
 #policy-sync-result .warn { color: var(--warn); }
+
+/* Значок с подсказкой в шапке (замечание о драйвере): подсказка — при
+   наведении и по фокусу (Tab, касание на телефоне), под строкой от её
+   левого края — на узком экране не уходит за край. */
+#server-line { position: relative; }
+.tip-icon { display: inline-flex; vertical-align: -4px; padding: 0; border: 0; background: none; color: var(--warn); cursor: help; }
+.tip-icon svg { width: 18px; height: 18px; fill: currentColor; }
+.tip-text {
+  position: absolute; z-index: 20; top: calc(100% + 6px); left: 0;
+  width: max-content; max-width: min(480px, 100%); padding: 8px 10px; border-radius: 6px;
+  background: var(--warn-bg); color: var(--warn); box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
+  font-size: 14px; line-height: 1.4;
+  opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .15s;
+}
+.tip-icon:hover + .tip-text, .tip-icon:focus + .tip-text { opacity: 1; visibility: visible; }
