@@ -337,3 +337,7 @@ summary { cursor: pointer; color: var(--muted); }
 /* Идёт подключение ККТ — полоса без процентов: сколько займёт, заранее неизвестно. */
 .device .connect-progress { display: block; width: calc(100% - 20px); height: 6px; margin: 4px 0 0 20px; }
 .device .connect-progress[hidden] { display: none; }
+
+/* «Синхронизировать» в «Лицензии»: по строке на ККТ. */
+#policy-sync-result { margin: 0 0 0 20px; padding-left: 1.2em; }
+#policy-sync-result .warn { color: var(--warn); }

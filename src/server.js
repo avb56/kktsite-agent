@@ -550,6 +550,10 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
       }
     }
 
+    // Обмен с сервером политик сейчас за все ККТ через kkt-core (кнопка
+    // «Синхронизировать» в «Лицензии»): разрешение, устаревшее на сервере, — не ждать интервала.
+    if (sPath === '/api/v2/agentPolicySync' && sMethod === 'POST') return fSend(oRes, 200, { devices: await oRegistry.pPolicySync() });
+
     // COM-порты ПК с распознанными ККТ (страница: выбор порта Штриха-М).
     if (sPath === '/api/v2/agentPorts' && sMethod === 'GET') return fSend(oRes, 200, await pPortList());
     // SOCKS-сервер агента для ККТ (socks.js; включается в общих настройках).

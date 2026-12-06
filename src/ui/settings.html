@@ -96,6 +96,11 @@
         <button type="button" id="policy-clear">Убрать ключ</button>
       </form>
       <p class="muted">Сервер политик: <code id="policy-url"></code></p>
+      <h3>Разрешение на работу</h3>
+      <p>Агент обновляет разрешение ККТ у сервера политик сам, раз в несколько часов. После оплаты
+        или смены тарифа обновите его сейчас.</p>
+      <p><button type="button" id="policy-sync">Синхронизировать</button></p>
+      <ul class="state" id="policy-sync-result" hidden></ul>
     </section>
 
     <section class="panel" data-pane="piot" role="tabpanel" aria-labelledby="tab-piot">

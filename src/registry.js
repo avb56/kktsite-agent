@@ -32,6 +32,23 @@ export class Registry {
   }
 
   /**
+   * Обмен с сервером политик за все подключённые ККТ через kkt-core
+   * (страница агента, «Синхронизировать»). → [{ id, name, status, text,
+   * fresh, leaseAt }] или { id, name, error }; ККТ не через kkt-core — нет в списке.
+   */
+  async pPolicySync() {
+    const aDevices = [...this.mDevices.values()].filter((oDevice) => oDevice.oHandle?.pPolicySync);
+    return Promise.all(aDevices.map(async (oDevice) => {
+      try {
+        const o = await oDevice.oHandle.pPolicySync();
+        return { id: oDevice.id, name: oDevice.name, status: o.sStatus, text: o.sText || '', fresh: Boolean(o.bFresh), leaseAt: o.sLeaseAt || '' };
+      } catch (oError) {
+        return { id: oDevice.id, name: oDevice.name, error: oError.message };
+      }
+    }));
+  }
+
+  /**
    * ККТ по идентификатору (?deviceID); без него или по слову default — ККТ
    * по умолчанию, как у Web Requests.
    */

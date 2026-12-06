@@ -938,6 +938,15 @@ export function oCreateCoreHandle() {
     },
     /** Связь с ККТ оборвалась — ставит device.js. */
     fOnLost: null,
+    /**
+     * Обмен с сервером политик сейчас, а не по интервалу (kkt-core
+     * pPolicyRefresh) — кнопка «Синхронизировать» на странице агента: после
+     * оплаты или правки на сервере не ждать до 6 ч устаревшего разрешения.
+     */
+    async pPolicySync() {
+      if (!oKKT) throw Object.assign(new Error('ККТ не подключена'), { code: N_NO_CONNECTION });
+      return oKKT.pPolicyRefresh();
+    },
     async pProcess(oTask) {
       if (!oKKT) throw Object.assign(new Error('ККТ не подключена'), { code: N_NO_CONNECTION });
       // Допечатка: у Штриха в kkt-core её пока нет — документ ККТ допечатает

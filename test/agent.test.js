@@ -819,3 +819,20 @@ test('установка ТС ПИоТ: загрузка архива и зап�
   assert.equal(oState.nStatus, 200);
   assert.ok(Array.isArray(oState.oBody.packs));
 });
+
+test('«Синхронизировать» разрешение: обмен за ККТ через kkt-core, ошибка — по ККТ, прочие ККТ — без него', async () => {
+  const oReg = new Registry();
+  oReg.mDevices = new Map([
+    ['1', { id: '1', name: 'Штрих', oHandle: { pPolicySync: async () => ({ sStatus: 'ok', sText: '', bFresh: true, sLeaseAt: '2026-12-06T10:00:00.000Z' }) } }],
+    ['2', { id: '2', name: 'Вики', oHandle: { pPolicySync: async () => { throw new Error('ККТ не подключена'); } } }],
+    ['3', { id: '3', name: 'Атол через ДТО', oHandle: { pProcess() {} } }],
+    ['4', { id: '4', name: 'Отключена', oHandle: null }],
+  ]);
+  assert.deepEqual(await oReg.pPolicySync(), [
+    { id: '1', name: 'Штрих', status: 'ok', text: '', fresh: true, leaseAt: '2026-12-06T10:00:00.000Z' },
+    { id: '2', name: 'Вики', error: 'ККТ не подключена' },
+  ]);
+  const { nStatus, oBody } = await pCall('POST', '/agentPolicySync');
+  assert.equal(nStatus, 200);
+  assert.deepEqual(oBody, { devices: [] }, 'у сервера тестов ККТ через kkt-core нет');
+});

@@ -2254,7 +2254,47 @@ async function pSavePolicy(sLicense) {
   }
 }
 
+// Обмен с сервером политик сейчас — за все ККТ агента через kkt-core.
+const O_POLICY_STATUS = { ok: 'разрешение действует', expiring: 'разрешение заканчивается', blocked: 'работа запрещена', none: 'разрешения нет' };
+
+async function pSyncPolicy() {
+  const oButton = $('policy-sync');
+  const oList = $('policy-sync-result');
+  oButton.disabled = true;
+  oButton.textContent = 'Синхронизация…';
+  try {
+    const { devices: aDevices } = await pApi('POST', 'agentPolicySync');
+    oList.replaceChildren(...(aDevices.length ? aDevices : [null]).map((o) => {
+      const oItem = document.createElement('li');
+      if (!o) {
+        oItem.textContent = 'Нет подключённых ККТ, работающих через разрешение сервера политик';
+        return oItem;
+      }
+      const sName = o.name || `ККТ ${o.id}`;
+      if (o.error) {
+        oItem.textContent = `${sName}: ${o.error}`;
+        oItem.className = 'error';
+        return oItem;
+      }
+      const sWhen = o.leaseAt ? `, получено ${new Date(o.leaseAt).toLocaleString('ru')}` : '';
+      oItem.textContent = `${sName}: ${O_POLICY_STATUS[o.status] || o.status}${o.fresh ? sWhen : ' — сервер не ответил, действует прежнее' + sWhen}${o.text ? `. ${o.text}` : ''}`;
+      if (o.status !== 'ok' || !o.fresh) oItem.className = o.status === 'ok' ? 'warn' : 'error';
+      return oItem;
+    }));
+    oList.hidden = false;
+    const bAllFresh = aDevices.length && aDevices.every((o) => o.fresh);
+    if (bAllFresh) oNotify.success('Разрешение обновлено');
+    else if (aDevices.length) oNotify.error('Разрешение обновлено не у всех ККТ — подробности под кнопкой');
+  } catch (oError) {
+    oNotify.error(oError.message);
+  } finally {
+    oButton.disabled = false;
+    oButton.textContent = 'Синхронизировать';
+  }
+}
+
 function fInitPolicy() {
+  $('policy-sync').addEventListener('click', pSyncPolicy);
   $('policy-form').addEventListener('submit', (oEvent) => {
     oEvent.preventDefault();
     const sLicense = $('policy-license').value.trim();
