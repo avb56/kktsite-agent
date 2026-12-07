@@ -74,6 +74,10 @@ async function pCall(sMethod, sPath, oBody) {
   return { nStatus: oRes.status, oBody: oJson };
 }
 
+// Регистрация: ждать идентификатор ТС ПИоТ после PUT tspiot.
+const N_REG_WAIT_MS = 15000;
+const N_REG_POLL_MS = 2500;
+
 const sDigits = (v) => String(v ?? '').replace(/^0+/, '');
 
 /** ККТ, которые ЕСМ видит через драйвер. */
@@ -148,6 +152,22 @@ export function oGismtProblemOf(aNotifications, sFn = '') {
   return { text: sText, message: sMessage, at: String(oLast.dateTime || '') };
 }
 
+/**
+ * Почему ТС ПИоТ не зарегистрирован, хотя ЕСМ принял данные ККТ: лицензии
+ * нет, а сервер АО «ЕСП» на проверку отвечает «license: null» — в уведомлениях
+ * ЕСМ «Ошибка проверки лицензии» (модуль ESP). Боевая АТОЛ 30Ф, 07.12.2026:
+ * ЕСМ «зарегистрирован», а tspiotId нет. null — причины не видно.
+ */
+export function oRegProblemOf(aNotifications, oLicense = null) {
+  if (oLicense?.isActive) return null;
+  const oLast = (aNotifications || []).find((o) => o?.notificationModule === 'ESP' && /лиценз/i.test(String(o.message || '')));
+  if (!oLast) return null;
+  return {
+    text: 'АО «ЕСП» не выдал лицензию ЕСМ на эту ККТ — назначьте её в кабинете ЕСП (lk.ao-esp.ru), ЕСМ сам повторит проверку',
+    message: String(oLast.message || ''), at: String(oLast.dateTime || ''),
+  };
+}
+
 /** Состояние одной проверки ЕСМ ({code, error}) — для страницы. */
 const oCheck = (o) => (o ? { ok: o.code === 0, text: o.error || o.status || '' } : null);
 
@@ -198,6 +218,7 @@ export async function pEsmState(sSerial = '') {
     tspiotId: oInfo?.regData?.tspiotId || '',
     license: oLicense && { active: Boolean(oLicense.isActive), till: oLicense.activeTill || '' },
   };
+  oState.regProblem = oState.instance.registered ? null : oRegProblemOf(oNotes?.notifications, oLicense);
   oState.status = oStatus?.error ? { error: oStatus.error } : {
     esm: oStatus?.controlModule ? { ok: oStatus.controlModule.code === 0, text: oStatus.controlModule.status || oStatus.controlModule.error || '' } : null,
     esp: oCheck(oStatus?.esp),
@@ -227,7 +248,7 @@ export async function pEsmState(sSerial = '') {
  * отправить регистрационные данные ККТ — заводской номер, номер ФН, ИНН. Смена
  * на ККТ должна быть открыта: ЕСМ читает её данные через драйвер.
  */
-export async function pEsmRegister(sSerial = '', { sShift = '' } = {}) {
+export async function pEsmRegister(sSerial = '', { sShift = '', nWaitMs = N_REG_WAIT_MS } = {}) {
   // sShift — состояние смены, прочитанное агентом у самой ККТ (closed |
   // opened | expired): точнее текста ЕСМ, который истёкшую смену может и не
   // отличать. Проверяется до обращения к ЕСМ. Нет его — по тексту ЕСМ.
@@ -252,7 +273,20 @@ export async function pEsmRegister(sSerial = '', { sShift = '' } = {}) {
   const { oBody } = await pCall('PUT', '/api/v1/tspiot', {
     id: oState.instance?.id ?? oKkt.serial, kktSerial: oKkt.serial, fnSerial: oKkt.fn, kktInn: oKkt.inn,
   });
-  return { tspiotId: oBody?.tspiotId || '', state: await pEsmState(oKkt.serial) };
+  // ЕСМ отвечает без ошибки и тогда, когда регистрации не будет (нет
+  // лицензии): пройдена — только когда у экземпляра есть идентификатор.
+  // Подождать: лицензию ЕСМ проверяет сам, раз в ~10 с.
+  let oAfter = await pEsmState(oKkt.serial);
+  for (let nLeft = nWaitMs; !oAfter.instance?.registered && !oAfter.regProblem && nLeft > 0; nLeft -= N_REG_POLL_MS) {
+    await new Promise((f) => setTimeout(f, Math.min(N_REG_POLL_MS, nLeft)));
+    oAfter = await pEsmState(oKkt.serial);
+  }
+  if (!oAfter.instance?.registered) {
+    const sState = oAfter.instance?.state && !/^не зарегистрирован$/i.test(oAfter.instance.state) ? ` (${oAfter.instance.state})` : '';
+    throw new EsmError(oAfter.regProblem?.text
+      || `ЕСМ принял данные ККТ, но ТС ПИоТ не зарегистрировал${sState}: смотрите уведомления ЕСМ`);
+  }
+  return { tspiotId: oBody?.tspiotId || oAfter.instance.tspiotId, state: oAfter };
 }
 
 /** Учётка ЛМ ЧЗ для экземпляра ТС ПИоТ этой ККТ (адрес контроллера — как был). */

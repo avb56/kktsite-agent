@@ -9,6 +9,7 @@ const oFake = {
   aInstances: [],
   aCalls: [],
   bRegistered: false,
+  bNoLicense: false, // сервер ЕСП лицензии не выдал (боевая АТОЛ 30Ф, 07.12.2026)
 };
 
 const oServer = createServer((oReq, oRes) => {
@@ -32,12 +33,14 @@ const oServer = createServer((oReq, oRes) => {
       return fJson(201, { ...oBody, serviceState: 'Работает' });
     }
     if (oReq.method === 'PUT' && oReq.url === '/api/v1/tspiot') {
+      // Без лицензии ЕСМ отвечает так же, но регистрации нет.
+      if (oFake.bNoLicense) return fJson(200, {});
       oFake.bRegistered = true;
       return fJson(201, { tspiotId: 'test-tspiot-id' });
     }
     if (oReq.url.startsWith('/api/v1/instances/info/')) {
       return fJson(200, { state: oFake.bRegistered ? 'Зарегистрирован' : 'Не зарегистрирован', clientPort: 51401,
-        licenses: [{ isActive: true, activeTill: '2027-01-03 23:59:59' }],
+        licenses: oFake.bNoLicense ? [] : [{ isActive: true, activeTill: '2027-01-03 23:59:59' }],
         regData: oFake.bRegistered ? { tspiotId: 'test-tspiot-id', kktSerial: '00106106023823' } : {} });
     }
     if (oReq.url.startsWith('/api/v1/status/')) {
@@ -52,6 +55,12 @@ const oServer = createServer((oReq, oRes) => {
     if (oReq.url === '/api/v2/status') {
       // Сам ЛМ ЧЗ (:5995) — как на Windows 05.12.2026 после запуска служб.
       return fJson(200, { serviceUrl: 'https://rsapi.crpt.ru', operationMode: 'active', lastSync: 0, dbState: {}, inst: '', version: '2.7.1-1', status: 'not_configured', name: 'regime' });
+    }
+    if (oReq.method === 'POST' && oReq.url.startsWith('/api/v1/notifications/')) {
+      // Как в журнале оркестратора 07.12.2026.
+      return fJson(200, { notifications: oFake.bNoLicense
+        ? [{ id: 6, dateTime: '2026-12-07T14:15:42Z', notificationModule: 'ESP', header: 'ЕСМ', message: 'Ошибка проверки лицензии', isRead: false }]
+        : [] });
     }
     if (oReq.url.startsWith('/api/v1/settings/lm/')) {
       if (oReq.method === 'PUT') return fJson(200, {});
@@ -111,6 +120,29 @@ test('ЕСМ: смена у ККТ важнее текста ЕСМ — исте
   const { tspiotId } = await esm.pEsmRegister('00106106023823', { sShift: 'opened' });
   assert.equal(tspiotId, 'test-tspiot-id', 'ЕСМ пишет «Закрыта», но ККТ говорит «открыта» — регистрируем');
   oFake.bShiftOpened = true;
+});
+
+test('ЕСМ: данные принял, а лицензии ЕСП нет — регистрация не «успешна», причина в состоянии', async () => {
+  const bWas = oFake.bRegistered;
+  oFake.bShiftOpened = true;
+  oFake.bRegistered = false;
+  oFake.bNoLicense = true;
+  try {
+    await assert.rejects(esm.pEsmRegister('00106106023823', { nWaitMs: 0 }), /не выдал лицензию ЕСМ.*lk\.ao-esp\.ru/);
+    const oState = await esm.pEsmState('00106106023823');
+    assert.equal(oState.instance.registered, false);
+    assert.match(oState.regProblem.text, /лицензию/);
+  } finally {
+    oFake.bNoLicense = false;
+    oFake.bRegistered = bWas;
+  }
+});
+
+test('ЕСМ: причина нерегистрации — только уведомление ЕСП о лицензии и без активной лицензии', () => {
+  const aNotes = [{ notificationModule: 'ESP', header: 'ЕСМ', message: 'Ошибка проверки лицензии', dateTime: 't' }];
+  assert.match(esm.oRegProblemOf(aNotes, null).text, /не выдал лицензию/);
+  assert.equal(esm.oRegProblemOf(aNotes, { isActive: true }), null);
+  assert.equal(esm.oRegProblemOf([{ notificationModule: 'DKKT', message: 'Нет доступа к ДККТ' }], null), null);
 });
 
 test('ЕСМ: учётка ЛМ ЧЗ — адрес контроллера сохраняется, без логина и пароля — отказ', async () => {

@@ -49,6 +49,11 @@ test('мастер: смена, регистрация, ЛМ ЧЗ, провер�
   assert.equal(fStates({ ...oArgs, oEsm: oEsmBase }).shift, 'current');
   const oOpened = { ...oEsmBase, shift: { state: 'opened', number: 5 } };
   assert.equal(fStates({ ...oArgs, oEsm: oOpened }).register, 'current');
+  // ЕСМ данные принял, а ЕСП лицензии не выдал (07.12.2026) — ошибка с причиной.
+  const oNoLic = { ...oOpened, instance: { registered: false }, regProblem: { text: 'АО «ЕСП» не выдал лицензию ЕСМ' } };
+  const oStep = aWizardSteps({ ...oArgs, oEsm: oNoLic }).find((o) => o.id === 'register');
+  assert.equal(oStep.state, 'failed');
+  assert.match(oStep.summary, /лицензию/);
   const oReg = { ...oOpened, instance: { registered: true, tspiotId: 'X' }, lm: { login: '' }, status: { lm: { ok: false, text: 'нет' } } };
   assert.equal(fStates({ ...oArgs, oEsm: oReg }).lm, 'current');
   const oLmBad = { ...oReg, lm: { login: 'admin' }, lmState: { status: 'sync_error' } };

@@ -1463,7 +1463,7 @@ function fRenderEsm(oState) {
   } else {
     const oKkt = oState.kkt;
     const oInst = oState.instance;
-    sState = !oInst || !oInst.registered ? `ЕСМ ${oState.version} видит ККТ — ТС ПИоТ ещё не зарегистрирован`
+    sState = !oInst || !oInst.registered ? `ЕСМ ${oState.version} видит ККТ — ТС ПИоТ ещё не зарегистрирован${oInst && oState.regProblem ? `: ${oState.regProblem.text}` : ''}`
       : `ТС ПИоТ зарегистрирован${oInst.state && !/^зарегистрирован$/i.test(oInst.state) ? ` — ${oInst.state}` : ''}`;
     aRows.push(['ККТ', `${oKkt.model}, ЗН ${oKkt.serial}, РНМ ${oKkt.rnm}`], ['ФН', oKkt.fn], ['ИНН', oKkt.inn],
       ['Драйвер', oKkt.driver], ['Смена', sEsmShift(oState)]);

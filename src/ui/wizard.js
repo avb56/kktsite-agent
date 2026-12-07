@@ -163,7 +163,10 @@ export function aWizardSteps({ oPinst = null, oEsm = null, aDevices = [], sDevic
   else o.shift = ['todo', ''];
 
   // 5. Регистрация.
-  o.register = oInst?.registered ? ['done', oInst.tspiotId ? `идентификатор ${oInst.tspiotId}` : 'зарегистрирован'] : ['todo', ''];
+  // ЕСМ данные принял, а регистрации нет — причина (нет лицензии ЕСП).
+  if (oInst?.registered) o.register = ['done', oInst.tspiotId ? `идентификатор ${oInst.tspiotId}` : 'зарегистрирован'];
+  else if (oInst && oEsm.regProblem) o.register = ['failed', oEsm.regProblem.text];
+  else o.register = ['todo', ''];
 
   // 6. ЛМ ЧЗ: учётная запись сохранена в ЕСМ, и сам ЛМ ЧЗ готов (ready).
   // «lm» в статусе ЕСМ — только связь: код 0 и у ещё не настроенного ЛМ ЧЗ.

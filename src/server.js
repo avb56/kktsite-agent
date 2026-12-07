@@ -514,8 +514,15 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
           if (oBody.action === 'register') {
             // Перед регистрацией — смена у самой ККТ: страница могла быть открыта давно.
             const oShift = await pDeviceShift(oDevice);
-            const { tspiotId, state: oState } = await pEsmRegister(sSerial, { sShift: oShift?.state || '' });
-            fLog(`ЕСМ: ККТ [${oDevice.id}] — ТС ПИоТ зарегистрирован${tspiotId ? `, ${tspiotId}` : ''}`);
+            let tspiotId;
+            let oState;
+            try {
+              ({ tspiotId, state: oState } = await pEsmRegister(sSerial, { sShift: oShift?.state || '' }));
+            } catch (oError) {
+              if (oError instanceof EsmError) fLog(`ЕСМ: ККТ [${oDevice.id}] — ТС ПИоТ не зарегистрирован: ${oError.message}`);
+              throw oError;
+            }
+            fLog(`ЕСМ: ККТ [${oDevice.id}] — ТС ПИоТ зарегистрирован, ${tspiotId}`);
             // Модуль этой ККТ — на своём порту (вторая ККТ — 51402 и т. д.): если
             // адрес модуля не задавали руками, ставим его.
             if (oState.piotUrl && !oPiotStatus().url && oState.piotUrl !== sPiotTarget()) oPutPiot({ url: oState.piotUrl });
