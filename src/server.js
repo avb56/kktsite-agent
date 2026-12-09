@@ -458,7 +458,19 @@ export function oCreateAgentServer({ oRegistry, sVersion, fLog = () => {}, oHttp
           fLog,
         });
         // Коды маркировки в журнал не пишем — только адрес модуля, путь и итог.
-        fLog(`ПИоТ: ${sMethod} ${sPiotLogTarget()}${sTail} → ${oAnswer.nStatus} (${Date.now() - nStart} мс)`);
+        // Отказ 4xx — с причиной модуля (errorCode/errorDescription или code/message):
+        // без неё в журнале агента видно лишь «400». Код маркировки в тексте
+        // закрываем.
+        let sWhy = '';
+        if (oAnswer.nStatus >= 400 && oAnswer.nStatus < 500 && /json/i.test(oAnswer.sContentType)) {
+          try {
+            const oJson = JSON.parse(oAnswer.aBody.toString('utf8'));
+            const vCode = oJson.errorCode !== undefined ? oJson.errorCode : oJson.code;
+            const sText = String(oJson.errorDescription || oJson.message || oJson.description || '').replace(/01\d{14}21[^\s\]"']+/g, '[код]').slice(0, 200);
+            if (sText || vCode !== undefined) sWhy = ` — модуль: ${vCode !== undefined ? `код ${vCode}` : ''}${sText ? `: ${sText}` : ''}`;
+          } catch { /* не JSON — причины нет */ }
+        }
+        fLog(`ПИоТ: ${sMethod} ${sPiotLogTarget()}${sTail} → ${oAnswer.nStatus} (${Date.now() - nStart} мс)${sWhy}`);
         oRes.writeHead(oAnswer.nStatus, oAnswer.sContentType ? { 'Content-Type': oAnswer.sContentType } : {});
         return oRes.end(oAnswer.aBody);
       } catch (oError) {
